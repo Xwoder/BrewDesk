@@ -1,0 +1,152 @@
+import { VerticalBox, HorizontalBox, ListView, LineEdit, Button } from "std-widgets.slint";
+
+export component AppWindow inherits Window {
+    in-out property <[string]> formulae;
+    in-out property <[string]> casks;
+    in-out property <int> formula-count;
+    in-out property <int> cask-count;
+    in-out property <string> update-status: "Ready";
+    in-out property <bool> update-running: false;
+    callback search-changed(string);
+    callback update-requested();
+
+    preferred-width: 900px;
+    preferred-height: 620px;
+    min-width: 560px;
+    min-height: 360px;
+    title: "BrewDesk - Homebrew Packages";
+    background: #f3f4f6;
+
+    VerticalBox {
+        padding: 0;
+        spacing: 0;
+
+        Rectangle {
+            height: 76px;
+            background: #111827;
+            HorizontalBox {
+                width: 100%;
+                height: 100%;
+                padding-left: 24px;
+                padding-right: 24px;
+                Text {
+                    text: "BrewDesk";
+                    color: #ffffff;
+                    font-size: 24px;
+                    font-weight: 700;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: "Local Homebrew packages";
+                    color: #9ca3af;
+                    font-size: 14px;
+                }
+            }
+        }
+
+        Rectangle {
+            height: 104px;
+            background: #ffffff;
+            VerticalBox {
+                width: 100%;
+                height: 100%;
+                padding-left: 20px;
+                padding-right: 20px;
+                padding-top: 12px;
+                padding-bottom: 12px;
+                spacing: 8px;
+                HorizontalBox {
+                    spacing: 12px;
+                    Rectangle { horizontal-stretch: 1; }
+                    Button {
+                        text: root.update-running ? "Updating..." : "Update";
+                        enabled: !root.update-running;
+                        clicked => { root.update-requested(); }
+                    }
+                }
+                LineEdit {
+                    horizontal-stretch: 1;
+                    placeholder-text: "Filter by name...";
+                    edited(text) => { root.search-changed(text); }
+                }
+            }
+        }
+
+        HorizontalBox {
+            vertical-stretch: 1;
+            padding: 16px;
+            spacing: 16px;
+
+            Rectangle {
+                background: #ffffff;
+                border-radius: 8px;
+                horizontal-stretch: 1;
+                VerticalBox {
+                    width: 100%;
+                    height: 100%;
+                    padding: 14px;
+                    spacing: 8px;
+                    Text {
+                        text: "Formulae (\{root.formula-count})";
+                        font-size: 16px;
+                        font-weight: 600;
+                        color: #111827;
+                    }
+                    ListView {
+                        vertical-stretch: 1;
+                        for name in root.formulae : HorizontalBox {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            padding-top: 7px;
+                            padding-bottom: 7px;
+                            Text { text: name; font-size: 14px; color: #374151; }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                background: #ffffff;
+                border-radius: 8px;
+                horizontal-stretch: 1;
+                VerticalBox {
+                    width: 100%;
+                    height: 100%;
+                    padding: 14px;
+                    spacing: 8px;
+                    Text {
+                        text: "Casks (\{root.cask-count})";
+                        font-size: 16px;
+                        font-weight: 600;
+                        color: #111827;
+                    }
+                    ListView {
+                        vertical-stretch: 1;
+                        for name in root.casks : HorizontalBox {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            padding-top: 7px;
+                            padding-bottom: 7px;
+                            Text { text: name; font-size: 14px; color: #374151; }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 30px;
+            background: #e5e7eb;
+            HorizontalBox {
+                width: 100%;
+                height: 100%;
+                padding-left: 20px;
+                Text {
+                    text: root.update-status;
+                    font-size: 12px;
+                    color: #4b5563;
+                }
+            }
+        }
+    }
+}
