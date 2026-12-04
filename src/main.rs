@@ -1,6 +1,6 @@
 use iced::widget::{
-    button, checkbox, column, container, row, scrollable, text, text_input,
-    Column, Space,
+    button, checkbox, column, container, mouse_area, row, scrollable, text,
+    text_input, Column, Space,
 };
 use iced::{color, padding, Element, Length, Size, Task};
 use serde::Deserialize;
@@ -34,6 +34,7 @@ struct State {
     update_running: bool,
     update_status: String,
     theme_mode: iced::theme::Mode,
+    hovered_package: Option<(bool, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -43,6 +44,7 @@ enum Message {
     UpdateRequested,
     UpdateFinished(String, Vec<String>, Vec<String>),
     ThemeChanged(iced::theme::Mode),
+    PackageHovered(bool, String, bool),
 }
 
 fn brew_packages(kind: &str) -> Vec<Package> {
@@ -120,6 +122,16 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::SearchChanged(text) => state.search_text = text,
         Message::OutdatedToggled(value) => state.outdated_only = value,
         Message::ThemeChanged(mode) => state.theme_mode = mode,
+        Message::PackageHovered(is_cask, name, entered) => {
+            let key = (is_cask, name);
+            state.hovered_package = if entered {
+                Some(key)
+            } else if state.hovered_package.as_ref() == Some(&key) {
+                None
+            } else {
+                state.hovered_package.clone()
+            };
+        }
         Message::UpdateRequested => {
             if state.update_running {
                 return Task::none();
@@ -184,16 +196,37 @@ fn filtered<'a>(packages: &'a [Package], state: &State, outdated: &[String]) -> 
 fn list<'a>(
     title: String,
     packages: Vec<&'a Package>,
+    is_cask: bool,
+    hovered_package: Option<&(bool, String)>,
 ) -> Column<'a, Message> {
     let rows = packages
         .into_iter()
         .map(|package| {
-            row![
-                text(package.name.clone()).width(Length::Fill),
-                text(package.version.clone()).color(color!(0x6b7280)),
-            ]
-            .spacing(12)
-            .padding(padding::vertical(6).horizontal(8).right(16))
+            let is_hovered = hovered_package
+                .is_some_and(|(cask, name)| *cask == is_cask && name == &package.name);
+            let name = package.name.clone();
+
+            mouse_area(
+                container(
+                    row![
+                        text(package.name.clone()).width(Length::Fill),
+                        text(package.version.clone()).color(color!(0x6b7280)),
+                    ]
+                    .spacing(12)
+                    .padding(padding::vertical(6).horizontal(8).right(16)),
+                )
+                .width(Length::Fill)
+                .style(move |theme: &iced::Theme| container::Style {
+                    background: if is_hovered {
+                        Some(theme.extended_palette().background.weak.color.into())
+                    } else {
+                        None
+                    },
+                    ..Default::default()
+                }),
+            )
+            .on_enter(Message::PackageHovered(is_cask, name.clone(), true))
+            .on_exit(Message::PackageHovered(is_cask, name, false))
             .into()
         })
         .collect::<Vec<Element<'a, Message>>>();
@@ -245,10 +278,14 @@ fn view(state: &State) -> Element<'_, Message> {
         list(
             format!("Formulae ({formula_count})"),
             filtered(&state.all_formulae, state, &state.outdated_formulae),
+            false,
+            state.hovered_package.as_ref(),
         ),
         list(
             format!("Casks ({cask_count})"),
             filtered(&state.all_casks, state, &state.outdated_casks),
+            true,
+            state.hovered_package.as_ref(),
         ),
     ]
     .spacing(16)
