@@ -4,8 +4,8 @@ A desktop application built with Rust and Slint for viewing and managing package
 
 ## Features
 
-- On startup, reads the output of `brew list --formula` and `brew list --cask` and displays them in two separate columns
-- Filters Formulae and Casks by name in real time as you type in the search box (case-insensitive), with the displayed counts updated accordingly
+- On startup, reads the output of `brew list --formula --versions` and `brew list --cask --versions`, displaying each package name on the left and its installed version right-aligned in two separate columns
+- Filters Formulae and Casks by name in real time as you type in the search box (case-insensitive, version text is not searched), with the displayed counts updated accordingly
 - The **Outdated only** checkbox narrows both lists to packages reported by `brew outdated --json`; it can be combined with the name filter
 - Clicking the **Update** button runs `brew update` on a background thread; the button is disabled while the update runs, and the result is reported in the status bar. Outdated data is refreshed afterwards
 
