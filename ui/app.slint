@@ -3,8 +3,12 @@ import { VerticalBox, HorizontalBox, ListView, LineEdit, Button, CheckBox, Palet
 export component AppWindow inherits Window {
     in-out property <[string]> formulae;
     in-out property <[string]> casks;
+    in-out property <[string]> version-formulae;
+    in-out property <[string]> version-casks;
     in-out property <[string]> all-formulae;
     in-out property <[string]> all-casks;
+    in-out property <[string]> all-version-formulae;
+    in-out property <[string]> all-version-casks;
     in-out property <[string]> outdated-formulae;
     in-out property <[string]> outdated-casks;
     in-out property <int> formula-count;
@@ -119,12 +123,13 @@ export component AppWindow inherits Window {
                     }
                     ListView {
                         vertical-stretch: 1;
-                        for name in root.formulae : HorizontalBox {
+                        for name[index] in root.formulae : HorizontalBox {
                             padding-left: 8px;
                             padding-right: 8px;
                             padding-top: 7px;
                             padding-bottom: 7px;
-                            Text { text: name; font-size: 14px; color: root.list-text; }
+                            Text { text: name; font-size: 14px; color: root.list-text; horizontal-stretch: 1; }
+                            Text { text: root.version-formulae[index]; font-size: 14px; color: root.secondary-text; }
                         }
                     }
                 }
@@ -147,12 +152,13 @@ export component AppWindow inherits Window {
                     }
                     ListView {
                         vertical-stretch: 1;
-                        for name in root.casks : HorizontalBox {
+                        for name[index] in root.casks : HorizontalBox {
                             padding-left: 8px;
                             padding-right: 8px;
                             padding-top: 7px;
                             padding-bottom: 7px;
-                            Text { text: name; font-size: 14px; color: root.list-text; }
+                            Text { text: name; font-size: 14px; color: root.list-text; horizontal-stretch: 1; }
+                            Text { text: root.version-casks[index]; font-size: 14px; color: root.secondary-text; }
                         }
                     }
                 }

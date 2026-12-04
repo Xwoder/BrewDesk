@@ -17,13 +17,24 @@ struct OutdatedReport {
     casks: Vec<OutdatedEntry>,
 }
 
-fn brew_list(kind: &str) -> Vec<SharedString> {
-    match Command::new("brew").args(["list", kind]).output() {
+struct Package {
+    name: SharedString,
+    version: SharedString,
+}
+
+fn brew_list(kind: &str) -> Vec<Package> {
+    match Command::new("brew").args(["list", kind, "--versions"]).output() {
         Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout)
             .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(SharedString::from)
+            .filter_map(|line| {
+                let mut parts = line.split_whitespace();
+                let name = parts.next()?;
+                let version: SharedString = parts.collect::<Vec<_>>().join(", ").into();
+                Some(Package {
+                    name: name.into(),
+                    version,
+                })
+            })
             .collect(),
         Ok(output) => {
             eprintln!(
@@ -80,6 +91,33 @@ fn string_model(items: Vec<SharedString>) -> ModelRc<SharedString> {
     ModelRc::from(Rc::new(VecModel::from(items)))
 }
 
+fn filtered_packages(
+    names: &ModelRc<SharedString>,
+    versions: &ModelRc<SharedString>,
+    query: &str,
+    outdated: &HashSet<SharedString>,
+    outdated_only: bool,
+) -> (Vec<SharedString>, Vec<SharedString>) {
+    let mut name_result = Vec::new();
+    let mut version_result = Vec::new();
+    for row in 0..names.row_count() {
+        let Some(name) = names.row_data(row) else {
+            continue;
+        };
+        if !name.to_lowercase().contains(query) {
+            continue;
+        }
+        if outdated_only && !outdated.contains(&name) {
+            continue;
+        }
+        if let Some(version) = versions.row_data(row) {
+            name_result.push(name);
+            version_result.push(version);
+        }
+    }
+    (name_result, version_result)
+}
+
 fn refresh(ui: &AppWindow) {
     let query = ui.get_search_text().trim().to_lowercase();
     let outdated_only = ui.get_outdated_only();
@@ -87,30 +125,46 @@ fn refresh(ui: &AppWindow) {
         ui.get_outdated_formulae().iter().collect();
     let outdated_casks: HashSet<SharedString> = ui.get_outdated_casks().iter().collect();
 
-    let formula_list: Vec<SharedString> = ui
-        .get_all_formulae()
-        .iter()
-        .filter(|name| name.to_lowercase().contains(&query))
-        .filter(|name| !outdated_only || outdated_formulae.contains(name))
-        .collect();
-    let cask_list: Vec<SharedString> = ui
-        .get_all_casks()
-        .iter()
-        .filter(|name| name.to_lowercase().contains(&query))
-        .filter(|name| !outdated_only || outdated_casks.contains(name))
-        .collect();
+    let (formula_names, formula_versions) = filtered_packages(
+        &ui.get_all_formulae(),
+        &ui.get_all_version_formulae(),
+        &query,
+        &outdated_formulae,
+        outdated_only,
+    );
+    let (cask_names, cask_versions) = filtered_packages(
+        &ui.get_all_casks(),
+        &ui.get_all_version_casks(),
+        &query,
+        &outdated_casks,
+        outdated_only,
+    );
 
-    ui.set_formula_count(formula_list.len() as i32);
-    ui.set_cask_count(cask_list.len() as i32);
-    ui.set_formulae(string_model(formula_list));
-    ui.set_casks(string_model(cask_list));
+    ui.set_formula_count(formula_names.len() as i32);
+    ui.set_cask_count(cask_names.len() as i32);
+    ui.set_formulae(string_model(formula_names));
+    ui.set_version_formulae(string_model(formula_versions));
+    ui.set_casks(string_model(cask_names));
+    ui.set_version_casks(string_model(cask_versions));
 }
 
 fn main() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
 
-    ui.set_all_formulae(string_model(brew_list("--formula")));
-    ui.set_all_casks(string_model(brew_list("--cask")));
+    let formulae = brew_list("--formula");
+    let casks = brew_list("--cask");
+    ui.set_all_formulae(string_model(
+        formulae.iter().map(|package| package.name.clone()).collect(),
+    ));
+    ui.set_all_version_formulae(string_model(
+        formulae.into_iter().map(|package| package.version).collect(),
+    ));
+    ui.set_all_casks(string_model(
+        casks.iter().map(|package| package.name.clone()).collect(),
+    ));
+    ui.set_all_version_casks(string_model(
+        casks.into_iter().map(|package| package.version).collect(),
+    ));
     let (outdated_formulae, outdated_casks) = brew_outdated();
     ui.set_outdated_formulae(string_model(outdated_formulae));
     ui.set_outdated_casks(string_model(outdated_casks));
