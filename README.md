@@ -1,19 +1,20 @@
 # BrewDesk
 
-A desktop application built with Rust and Slint for viewing and managing packages installed by Homebrew on your machine (Formulae and Casks).
+A desktop application built with Rust and Iced for viewing and managing packages installed by Homebrew on your machine (Formulae and Casks).
 
 ## Features
 
 - On startup, reads the output of `brew list --formula --versions` and `brew list --cask --versions`, displaying each package name on the left and its installed version right-aligned in two separate columns
 - Filters Formulae and Casks by name in real time as you type in the search box (case-insensitive, version text is not searched), with the displayed counts updated accordingly
 - The **Outdated only** checkbox narrows both lists to packages reported by `brew outdated --json`; it can be combined with the name filter
-- Clicking the **Update** button runs `brew update` on a background thread; the button is disabled while the update runs, and the result is reported in the status bar. Outdated data is refreshed afterwards
+- Clicking the **Update** button runs `brew update` on a background thread; further clicks are ignored while the update runs, and the result is reported in the status bar. Outdated data is refreshed afterwards
+- Follows the system light/dark theme, including live theme changes
 
 ## Requirements
 
 - macOS or Linux with [Homebrew](https://brew.sh/) installed
 - A Rust toolchain (the project uses Rust 2024 edition; the latest stable version is recommended)
-- Native backend dependencies for Slint (on Linux, typically Qt or wayland/X11 development libraries; see the [Slint documentation](https://slint.dev/docs/rust/))
+- Graphics/windowing dependencies required by Iced (on Linux, typically wayland/X11 development libraries; see the [Iced documentation](https://github.com/iced-rs/iced))
 
 ## Build and Run
 
@@ -28,8 +29,6 @@ cargo build
 cargo build --release
 ```
 
-The build script `build.rs` compiles `ui/app.slint` via `slint-build` at build time, so after editing the UI file simply run `cargo build` again to apply the changes.
-
 ## Usage
 
 1. Make sure `brew` is available in your `PATH`; otherwise the app starts with empty lists and prints the reason to standard error.
@@ -42,8 +41,7 @@ The build script `build.rs` compiles `ui/app.slint` via `slint-build` at build t
 
 ```
 .
-├── Cargo.toml      # Package metadata and dependencies (slint, slint-build)
-├── build.rs        # Compiles the Slint UI at build time
-├── src/main.rs     # App logic: brew commands, list filtering, update status
-└── ui/app.slint    # Slint UI definition
+├── Cargo.toml      # Package metadata and dependencies (iced, serde, serde_json)
+├── src/main.rs     # All app logic and UI (Iced Elm-style architecture)
+└── README.md
 ```

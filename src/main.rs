@@ -1,10 +1,16 @@
-slint::include_modules!();
-
+use iced::widget::{
+    button, checkbox, column, container, row, scrollable, text, text_input,
+    Column, Space,
+};
+use iced::{color, Element, Length, Size, Task};
 use serde::Deserialize;
-use slint::{Model, ModelRc, SharedString, VecModel};
-use std::collections::HashSet;
 use std::process::Command;
-use std::rc::Rc;
+
+#[derive(Clone, Debug)]
+struct Package {
+    name: String,
+    version: String,
+}
 
 #[derive(Deserialize)]
 struct OutdatedEntry {
@@ -17,22 +23,38 @@ struct OutdatedReport {
     casks: Vec<OutdatedEntry>,
 }
 
-struct Package {
-    name: SharedString,
-    version: SharedString,
+#[derive(Default)]
+struct State {
+    all_formulae: Vec<Package>,
+    all_casks: Vec<Package>,
+    outdated_formulae: Vec<String>,
+    outdated_casks: Vec<String>,
+    search_text: String,
+    outdated_only: bool,
+    update_running: bool,
+    update_status: String,
+    theme_mode: iced::theme::Mode,
 }
 
-fn brew_list(kind: &str) -> Vec<Package> {
+#[derive(Clone, Debug)]
+enum Message {
+    SearchChanged(String),
+    OutdatedToggled(bool),
+    UpdateRequested,
+    UpdateFinished(String, Vec<String>, Vec<String>),
+    ThemeChanged(iced::theme::Mode),
+}
+
+fn brew_packages(kind: &str) -> Vec<Package> {
     match Command::new("brew").args(["list", kind, "--versions"]).output() {
         Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout)
             .lines()
             .filter_map(|line| {
                 let mut parts = line.split_whitespace();
                 let name = parts.next()?;
-                let version: SharedString = parts.collect::<Vec<_>>().join(", ").into();
                 Some(Package {
-                    name: name.into(),
-                    version,
+                    name: name.to_string(),
+                    version: parts.collect::<Vec<_>>().join(", "),
                 })
             })
             .collect(),
@@ -51,21 +73,13 @@ fn brew_list(kind: &str) -> Vec<Package> {
     }
 }
 
-fn brew_outdated() -> (Vec<SharedString>, Vec<SharedString>) {
+fn brew_outdated() -> (Vec<String>, Vec<String>) {
     match Command::new("brew").args(["outdated", "--json"]).output() {
         Ok(output) if output.status.success() => {
             match serde_json::from_slice::<OutdatedReport>(&output.stdout) {
                 Ok(report) => (
-                    report
-                        .formulae
-                        .into_iter()
-                        .map(|entry| entry.name.into())
-                        .collect(),
-                    report
-                        .casks
-                        .into_iter()
-                        .map(|entry| entry.name.into())
-                        .collect(),
+                    report.formulae.into_iter().map(|entry| entry.name).collect(),
+                    report.casks.into_iter().map(|entry| entry.name).collect(),
                 ),
                 Err(error) => {
                     eprintln!("failed to parse brew outdated --json: {error}");
@@ -87,132 +101,178 @@ fn brew_outdated() -> (Vec<SharedString>, Vec<SharedString>) {
     }
 }
 
-fn string_model(items: Vec<SharedString>) -> ModelRc<SharedString> {
-    ModelRc::from(Rc::new(VecModel::from(items)))
+fn boot() -> (State, Task<Message>) {
+    let (outdated_formulae, outdated_casks) = brew_outdated();
+    let state = State {
+        all_formulae: brew_packages("--formula"),
+        all_casks: brew_packages("--cask"),
+        outdated_formulae,
+        outdated_casks,
+        update_status: "Ready".to_string(),
+        theme_mode: iced::theme::Mode::Light,
+        ..State::default()
+    };
+    (state, iced::system::theme().map(Message::ThemeChanged))
 }
 
-fn filtered_packages(
-    names: &ModelRc<SharedString>,
-    versions: &ModelRc<SharedString>,
-    query: &str,
-    outdated: &HashSet<SharedString>,
-    outdated_only: bool,
-) -> (Vec<SharedString>, Vec<SharedString>) {
-    let mut name_result = Vec::new();
-    let mut version_result = Vec::new();
-    for row in 0..names.row_count() {
-        let Some(name) = names.row_data(row) else {
-            continue;
-        };
-        if !name.to_lowercase().contains(query) {
-            continue;
+fn update(state: &mut State, message: Message) -> Task<Message> {
+    match message {
+        Message::SearchChanged(text) => state.search_text = text,
+        Message::OutdatedToggled(value) => state.outdated_only = value,
+        Message::ThemeChanged(mode) => state.theme_mode = mode,
+        Message::UpdateRequested => {
+            if state.update_running {
+                return Task::none();
+            }
+            state.update_running = true;
+            state.update_status = "Updating Homebrew...".to_string();
+
+            return Task::perform(
+                async {
+                    let (sender, receiver) = iced::futures::channel::oneshot::channel();
+                    std::thread::spawn(move || {
+                        let message = match Command::new("brew").arg("update").output() {
+                            Ok(output) if output.status.success() => {
+                                "brew update finished.".to_string()
+                            }
+                            Ok(output) => format!(
+                                "brew update failed: {}",
+                                String::from_utf8_lossy(&output.stderr).trim()
+                            ),
+                            Err(error) => format!("failed to run brew: {error}"),
+                        };
+                        let (formulae, casks) = brew_outdated();
+                        let _ = sender.send((message, formulae, casks));
+                    });
+                    receiver.await.unwrap_or_else(|_| {
+                        ("update thread failed".to_string(), Vec::new(), Vec::new())
+                    })
+                },
+                |(message, formulae, casks)| Message::UpdateFinished(message, formulae, casks),
+            );
         }
-        if outdated_only && !outdated.contains(&name) {
-            continue;
-        }
-        if let Some(version) = versions.row_data(row) {
-            name_result.push(name);
-            version_result.push(version);
+        Message::UpdateFinished(message, formulae, casks) => {
+            state.update_running = false;
+            state.update_status = message;
+            state.outdated_formulae = formulae;
+            state.outdated_casks = casks;
         }
     }
-    (name_result, version_result)
+    Task::none()
 }
 
-fn refresh(ui: &AppWindow) {
-    let query = ui.get_search_text().trim().to_lowercase();
-    let outdated_only = ui.get_outdated_only();
-    let outdated_formulae: HashSet<SharedString> =
-        ui.get_outdated_formulae().iter().collect();
-    let outdated_casks: HashSet<SharedString> = ui.get_outdated_casks().iter().collect();
-
-    let (formula_names, formula_versions) = filtered_packages(
-        &ui.get_all_formulae(),
-        &ui.get_all_version_formulae(),
-        &query,
-        &outdated_formulae,
-        outdated_only,
-    );
-    let (cask_names, cask_versions) = filtered_packages(
-        &ui.get_all_casks(),
-        &ui.get_all_version_casks(),
-        &query,
-        &outdated_casks,
-        outdated_only,
-    );
-
-    ui.set_formula_count(formula_names.len() as i32);
-    ui.set_cask_count(cask_names.len() as i32);
-    ui.set_formulae(string_model(formula_names));
-    ui.set_version_formulae(string_model(formula_versions));
-    ui.set_casks(string_model(cask_names));
-    ui.set_version_casks(string_model(cask_versions));
+fn subscription(_state: &State) -> iced::Subscription<Message> {
+    iced::system::theme_changes().map(Message::ThemeChanged)
 }
 
-fn main() -> Result<(), slint::PlatformError> {
-    let ui = AppWindow::new()?;
+fn theme(state: &State) -> iced::Theme {
+    match state.theme_mode {
+        iced::theme::Mode::Dark => iced::Theme::Dark,
+        iced::theme::Mode::Light | iced::theme::Mode::None => iced::Theme::Light,
+    }
+}
 
-    let formulae = brew_list("--formula");
-    let casks = brew_list("--cask");
-    ui.set_all_formulae(string_model(
-        formulae.iter().map(|package| package.name.clone()).collect(),
-    ));
-    ui.set_all_version_formulae(string_model(
-        formulae.into_iter().map(|package| package.version).collect(),
-    ));
-    ui.set_all_casks(string_model(
-        casks.iter().map(|package| package.name.clone()).collect(),
-    ));
-    ui.set_all_version_casks(string_model(
-        casks.into_iter().map(|package| package.version).collect(),
-    ));
-    let (outdated_formulae, outdated_casks) = brew_outdated();
-    ui.set_outdated_formulae(string_model(outdated_formulae));
-    ui.set_outdated_casks(string_model(outdated_casks));
+fn filtered<'a>(packages: &'a [Package], state: &State, outdated: &[String]) -> Vec<&'a Package> {
+    let query = state.search_text.trim().to_lowercase();
+    packages
+        .iter()
+        .filter(|package| package.name.to_lowercase().contains(&query))
+        .filter(|package| !state.outdated_only || outdated.iter().any(|name| name == &package.name))
+        .collect()
+}
 
-    refresh(&ui);
+fn list<'a>(
+    title: String,
+    packages: Vec<&'a Package>,
+) -> Column<'a, Message> {
+    let rows = packages
+        .into_iter()
+        .map(|package| {
+            row![
+                text(package.name.clone()).width(Length::Fill),
+                text(package.version.clone()).color(color!(0x6b7280)),
+            ]
+            .spacing(12)
+            .padding([6, 8])
+            .into()
+        })
+        .collect::<Vec<Element<'a, Message>>>();
 
-    let ui_weak = ui.as_weak();
-    ui.on_filter_changed(move || {
-        if let Some(ui) = ui_weak.upgrade() {
-            refresh(&ui);
-        }
+    column![text(title).size(18), scrollable(Column::with_children(rows)).height(Length::Fill)]
+        .spacing(8)
+        .padding(14)
+        .height(Length::Fill)
+        .width(Length::FillPortion(1))
+}
+
+fn view(state: &State) -> Element<'_, Message> {
+    let header = container(
+        row![
+            text("BrewDesk").size(26),
+            Space::new().width(Length::Fill),
+            text("Local Homebrew packages").size(14),
+        ]
+        .padding([20, 24]),
+    )
+    .style(|theme: &iced::Theme| container::Style {
+        background: Some(theme.palette().text.into()),
+        text_color: Some(theme.palette().background),
+        ..Default::default()
     });
 
-    let ui_weak_update = ui.as_weak();
-    ui.on_update_requested(move || {
-        let Some(ui) = ui_weak_update.upgrade() else {
-            return;
-        };
-        if ui.get_update_running() {
-            return;
-        }
+    let toolbar = column![
+        row![
+            checkbox(state.outdated_only)
+                .label("Outdated only")
+                .on_toggle(Message::OutdatedToggled),
+            Space::new().width(Length::Fill),
+            button(if state.update_running {
+                "Updating..."
+            } else {
+                "Update"
+            })
+            .on_press(Message::UpdateRequested),
+        ]
+        .spacing(12),
+        text_input("Filter by name...", &state.search_text).on_input(Message::SearchChanged),
+    ]
+    .spacing(8)
+    .padding([12, 20]);
 
-        ui.set_update_running(true);
-        ui.set_update_status("Updating Homebrew...".into());
+    let formula_count = filtered(&state.all_formulae, state, &state.outdated_formulae).len();
+    let cask_count = filtered(&state.all_casks, state, &state.outdated_casks).len();
+    let panels = row![
+        list(
+            format!("Formulae ({formula_count})"),
+            filtered(&state.all_formulae, state, &state.outdated_formulae),
+        ),
+        list(
+            format!("Casks ({cask_count})"),
+            filtered(&state.all_casks, state, &state.outdated_casks),
+        ),
+    ]
+    .spacing(16)
+    .padding(16)
+    .height(Length::Fill);
 
-        let status_ui = ui.as_weak();
-        std::thread::spawn(move || {
-            let message = match Command::new("brew").arg("update").output() {
-                Ok(output) if output.status.success() => "brew update finished.".to_string(),
-                Ok(output) => format!(
-                    "brew update failed: {}",
-                    String::from_utf8_lossy(&output.stderr).trim()
-                ),
-                Err(error) => format!("failed to run brew: {error}"),
-            };
-            let (new_outdated_formulae, new_outdated_casks) = brew_outdated();
+    let status = container(text(&state.update_status).size(12))
+        .style(|theme: &iced::Theme| container::Style {
+            background: Some(theme.extended_palette().background.weak.color.into()),
+            ..Default::default()
+        })
+        .padding([6, 20])
+        .width(Length::Fill);
 
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = status_ui.upgrade() {
-                    ui.set_update_running(false);
-                    ui.set_update_status(message.into());
-                    ui.set_outdated_formulae(string_model(new_outdated_formulae));
-                    ui.set_outdated_casks(string_model(new_outdated_casks));
-                    refresh(&ui);
-                }
-            });
-        });
-    });
+    column![header, toolbar, panels, status]
+        .spacing(0)
+        .into()
+}
 
-    ui.run()
+fn main() -> iced::Result {
+    iced::application(boot, update, view)
+        .title("BrewDesk - Homebrew Packages")
+        .window_size(Size::new(900.0, 620.0))
+        .subscription(subscription)
+        .theme(theme)
+        .run()
 }
