@@ -1,13 +1,32 @@
-import { VerticalBox, HorizontalBox, ListView, LineEdit, Button } from "std-widgets.slint";
+import { VerticalBox, HorizontalBox, ListView, LineEdit, Button, CheckBox, Palette } from "std-widgets.slint";
 
 export component AppWindow inherits Window {
     in-out property <[string]> formulae;
     in-out property <[string]> casks;
+    in-out property <[string]> all-formulae;
+    in-out property <[string]> all-casks;
+    in-out property <[string]> outdated-formulae;
+    in-out property <[string]> outdated-casks;
     in-out property <int> formula-count;
     in-out property <int> cask-count;
     in-out property <string> update-status: "Ready";
     in-out property <bool> update-running: false;
-    callback search-changed(string);
+    in-out property <string> search-text;
+    in-out property <bool> outdated-only;
+
+    // Theme-aware colors: keep the original light look and switch to a dark
+    // palette when the system (e.g. macOS Dark Mode) requests a dark scheme.
+    property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    property <color> page-bg: root.dark ? #1f2937 : #f3f4f6;
+    property <color> surface-bg: root.dark ? #374151 : #ffffff;
+    property <color> header-bg: root.dark ? #0b1220 : #111827;
+    property <color> footer-bg: root.dark ? #111827 : #e5e7eb;
+    property <color> primary-text: root.dark ? #f9fafb : #111827;
+    property <color> secondary-text: root.dark ? #d1d5db : #4b5563;
+    property <color> list-text: root.dark ? #e5e7eb : #374151;
+    property <color> muted-text: #9ca3af;
+
+    callback filter-changed();
     callback update-requested();
 
     preferred-width: 900px;
@@ -15,7 +34,7 @@ export component AppWindow inherits Window {
     min-width: 560px;
     min-height: 360px;
     title: "BrewDesk - Homebrew Packages";
-    background: #f3f4f6;
+    background: root.page-bg;
 
     VerticalBox {
         padding: 0;
@@ -23,7 +42,7 @@ export component AppWindow inherits Window {
 
         Rectangle {
             height: 76px;
-            background: #111827;
+            background: root.header-bg;
             HorizontalBox {
                 width: 100%;
                 height: 100%;
@@ -38,7 +57,7 @@ export component AppWindow inherits Window {
                 Rectangle { horizontal-stretch: 1; }
                 Text {
                     text: "Local Homebrew packages";
-                    color: #9ca3af;
+                    color: root.muted-text;
                     font-size: 14px;
                 }
             }
@@ -46,7 +65,7 @@ export component AppWindow inherits Window {
 
         Rectangle {
             height: 104px;
-            background: #ffffff;
+            background: root.surface-bg;
             VerticalBox {
                 width: 100%;
                 height: 100%;
@@ -57,6 +76,11 @@ export component AppWindow inherits Window {
                 spacing: 8px;
                 HorizontalBox {
                     spacing: 12px;
+                    CheckBox {
+                        text: "Outdated only";
+                        checked <=> root.outdated-only;
+                        toggled => { root.filter-changed(); }
+                    }
                     Rectangle { horizontal-stretch: 1; }
                     Button {
                         text: root.update-running ? "Updating..." : "Update";
@@ -66,8 +90,9 @@ export component AppWindow inherits Window {
                 }
                 LineEdit {
                     horizontal-stretch: 1;
+                    text <=> root.search-text;
                     placeholder-text: "Filter by name...";
-                    edited(text) => { root.search-changed(text); }
+                    edited(text) => { root.filter-changed(); }
                 }
             }
         }
@@ -78,7 +103,7 @@ export component AppWindow inherits Window {
             spacing: 16px;
 
             Rectangle {
-                background: #ffffff;
+                background: root.surface-bg;
                 border-radius: 8px;
                 horizontal-stretch: 1;
                 VerticalBox {
@@ -90,7 +115,7 @@ export component AppWindow inherits Window {
                         text: "Formulae (\{root.formula-count})";
                         font-size: 16px;
                         font-weight: 600;
-                        color: #111827;
+                        color: root.primary-text;
                     }
                     ListView {
                         vertical-stretch: 1;
@@ -99,14 +124,14 @@ export component AppWindow inherits Window {
                             padding-right: 8px;
                             padding-top: 7px;
                             padding-bottom: 7px;
-                            Text { text: name; font-size: 14px; color: #374151; }
+                            Text { text: name; font-size: 14px; color: root.list-text; }
                         }
                     }
                 }
             }
 
             Rectangle {
-                background: #ffffff;
+                background: root.surface-bg;
                 border-radius: 8px;
                 horizontal-stretch: 1;
                 VerticalBox {
@@ -118,7 +143,7 @@ export component AppWindow inherits Window {
                         text: "Casks (\{root.cask-count})";
                         font-size: 16px;
                         font-weight: 600;
-                        color: #111827;
+                        color: root.primary-text;
                     }
                     ListView {
                         vertical-stretch: 1;
@@ -127,7 +152,7 @@ export component AppWindow inherits Window {
                             padding-right: 8px;
                             padding-top: 7px;
                             padding-bottom: 7px;
-                            Text { text: name; font-size: 14px; color: #374151; }
+                            Text { text: name; font-size: 14px; color: root.list-text; }
                         }
                     }
                 }
@@ -136,7 +161,7 @@ export component AppWindow inherits Window {
 
         Rectangle {
             height: 30px;
-            background: #e5e7eb;
+            background: root.footer-bg;
             HorizontalBox {
                 width: 100%;
                 height: 100%;
@@ -144,7 +169,7 @@ export component AppWindow inherits Window {
                 Text {
                     text: root.update-status;
                     font-size: 12px;
-                    color: #4b5563;
+                    color: root.secondary-text;
                 }
             }
         }

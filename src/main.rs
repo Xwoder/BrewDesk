@@ -1,8 +1,21 @@
 slint::include_modules!();
 
+use serde::Deserialize;
 use slint::{Model, ModelRc, SharedString, VecModel};
+use std::collections::HashSet;
 use std::process::Command;
 use std::rc::Rc;
+
+#[derive(Deserialize)]
+struct OutdatedEntry {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct OutdatedReport {
+    formulae: Vec<OutdatedEntry>,
+    casks: Vec<OutdatedEntry>,
+}
 
 fn brew_list(kind: &str) -> Vec<SharedString> {
     match Command::new("brew").args(["list", kind]).output() {
@@ -27,40 +40,88 @@ fn brew_list(kind: &str) -> Vec<SharedString> {
     }
 }
 
-fn filtered(model: &Rc<VecModel<SharedString>>, query: &str) -> Vec<SharedString> {
-    let query = query.trim().to_lowercase();
-    model
+fn brew_outdated() -> (Vec<SharedString>, Vec<SharedString>) {
+    match Command::new("brew").args(["outdated", "--json"]).output() {
+        Ok(output) if output.status.success() => {
+            match serde_json::from_slice::<OutdatedReport>(&output.stdout) {
+                Ok(report) => (
+                    report
+                        .formulae
+                        .into_iter()
+                        .map(|entry| entry.name.into())
+                        .collect(),
+                    report
+                        .casks
+                        .into_iter()
+                        .map(|entry| entry.name.into())
+                        .collect(),
+                ),
+                Err(error) => {
+                    eprintln!("failed to parse brew outdated --json: {error}");
+                    (Vec::new(), Vec::new())
+                }
+            }
+        }
+        Ok(output) => {
+            eprintln!(
+                "brew outdated --json failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+            (Vec::new(), Vec::new())
+        }
+        Err(error) => {
+            eprintln!("failed to run brew outdated: {error}");
+            (Vec::new(), Vec::new())
+        }
+    }
+}
+
+fn string_model(items: Vec<SharedString>) -> ModelRc<SharedString> {
+    ModelRc::from(Rc::new(VecModel::from(items)))
+}
+
+fn refresh(ui: &AppWindow) {
+    let query = ui.get_search_text().trim().to_lowercase();
+    let outdated_only = ui.get_outdated_only();
+    let outdated_formulae: HashSet<SharedString> =
+        ui.get_outdated_formulae().iter().collect();
+    let outdated_casks: HashSet<SharedString> = ui.get_outdated_casks().iter().collect();
+
+    let formula_list: Vec<SharedString> = ui
+        .get_all_formulae()
         .iter()
         .filter(|name| name.to_lowercase().contains(&query))
-        .collect()
+        .filter(|name| !outdated_only || outdated_formulae.contains(name))
+        .collect();
+    let cask_list: Vec<SharedString> = ui
+        .get_all_casks()
+        .iter()
+        .filter(|name| name.to_lowercase().contains(&query))
+        .filter(|name| !outdated_only || outdated_casks.contains(name))
+        .collect();
+
+    ui.set_formula_count(formula_list.len() as i32);
+    ui.set_cask_count(cask_list.len() as i32);
+    ui.set_formulae(string_model(formula_list));
+    ui.set_casks(string_model(cask_list));
 }
 
 fn main() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
 
-    let all_formulae = Rc::new(VecModel::from(brew_list("--formula")));
-    let all_casks = Rc::new(VecModel::from(brew_list("--cask")));
+    ui.set_all_formulae(string_model(brew_list("--formula")));
+    ui.set_all_casks(string_model(brew_list("--cask")));
+    let (outdated_formulae, outdated_casks) = brew_outdated();
+    ui.set_outdated_formulae(string_model(outdated_formulae));
+    ui.set_outdated_casks(string_model(outdated_casks));
 
-    ui.set_formulae(ModelRc::from(all_formulae.clone()));
-    ui.set_casks(ModelRc::from(all_casks.clone()));
-    ui.set_formula_count(all_formulae.row_count() as i32);
-    ui.set_cask_count(all_casks.row_count() as i32);
+    refresh(&ui);
 
     let ui_weak = ui.as_weak();
-    let formulae = all_formulae.clone();
-    let casks = all_casks.clone();
-    ui.on_search_changed(move |text| {
-        let Some(ui) = ui_weak.upgrade() else {
-            return;
-        };
-
-        let formula_list = filtered(&formulae, &text);
-        let cask_list = filtered(&casks, &text);
-
-        ui.set_formula_count(formula_list.len() as i32);
-        ui.set_cask_count(cask_list.len() as i32);
-        ui.set_formulae(ModelRc::from(Rc::new(VecModel::from(formula_list))));
-        ui.set_casks(ModelRc::from(Rc::new(VecModel::from(cask_list))));
+    ui.on_filter_changed(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            refresh(&ui);
+        }
     });
 
     let ui_weak_update = ui.as_weak();
@@ -85,11 +146,15 @@ fn main() -> Result<(), slint::PlatformError> {
                 ),
                 Err(error) => format!("failed to run brew: {error}"),
             };
+            let (new_outdated_formulae, new_outdated_casks) = brew_outdated();
 
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = status_ui.upgrade() {
                     ui.set_update_running(false);
                     ui.set_update_status(message.into());
+                    ui.set_outdated_formulae(string_model(new_outdated_formulae));
+                    ui.set_outdated_casks(string_model(new_outdated_casks));
+                    refresh(&ui);
                 }
             });
         });
