@@ -2,7 +2,7 @@ use iced::widget::{
     button, checkbox, column, container, row, scrollable, text, text_input,
     Column, Space,
 };
-use iced::{color, Element, Length, Size, Task};
+use iced::{color, padding, Element, Length, Size, Task};
 use serde::Deserialize;
 use std::process::Command;
 
@@ -193,7 +193,7 @@ fn list<'a>(
                 text(package.version.clone()).color(color!(0x6b7280)),
             ]
             .spacing(12)
-            .padding([6, 8])
+            .padding(padding::vertical(6).horizontal(8).right(16))
             .into()
         })
         .collect::<Vec<Element<'a, Message>>>();
