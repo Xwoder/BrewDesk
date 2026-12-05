@@ -13,6 +13,10 @@ A desktop application built with Rust and Iced for viewing and managing packages
 - Clicking the **Update** button runs `brew update` on a background thread; further clicks are ignored while the update runs, and the result is reported in the status bar. Outdated data is refreshed afterwards
 - Follows the system light/dark theme, including live theme changes
 
+## Screenshots
+
+![screenshot.png](screenshots/screenshot.png)
+
 ## Requirements
 
 - macOS or Linux with [Homebrew](https://brew.sh/) installed
