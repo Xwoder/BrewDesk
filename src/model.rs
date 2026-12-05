@@ -14,6 +14,13 @@ impl PackageKind {
             Self::Cask => "--cask",
         }
     }
+
+    pub fn outdated_operator(self) -> &'static str {
+        match self {
+            Self::Formula => "<",
+            Self::Cask => "!=",
+        }
+    }
 }
 
 pub type PackageKey = (PackageKind, String);
@@ -25,9 +32,11 @@ pub struct Package {
     pub kind: PackageKind,
 }
 
-#[derive(Deserialize)]
-struct OutdatedEntry {
-    name: String,
+#[derive(Clone, Debug, Deserialize)]
+pub struct OutdatedEntry {
+    pub name: String,
+    #[serde(default)]
+    pub current_version: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -36,20 +45,19 @@ struct OutdatedReport {
     casks: Vec<OutdatedEntry>,
 }
 
-pub fn parse_outdated(bytes: &[u8]) -> Result<(Vec<String>, Vec<String>), serde_json::Error> {
+pub fn parse_outdated(
+    bytes: &[u8],
+) -> Result<(Vec<OutdatedEntry>, Vec<OutdatedEntry>), serde_json::Error> {
     let report: OutdatedReport = serde_json::from_slice(bytes)?;
-    Ok((
-        report.formulae.into_iter().map(|entry| entry.name).collect(),
-        report.casks.into_iter().map(|entry| entry.name).collect(),
-    ))
+    Ok((report.formulae, report.casks))
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct PackageSnapshot {
     pub formulae: Vec<Package>,
     pub casks: Vec<Package>,
-    pub outdated_formulae: Vec<String>,
-    pub outdated_casks: Vec<String>,
+    pub outdated_formulae: Vec<OutdatedEntry>,
+    pub outdated_casks: Vec<OutdatedEntry>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,8 +70,8 @@ pub enum Operation {
 pub struct State {
     pub all_formulae: Vec<Package>,
     pub all_casks: Vec<Package>,
-    pub outdated_formulae: Vec<String>,
-    pub outdated_casks: Vec<String>,
+    pub outdated_formulae: Vec<OutdatedEntry>,
+    pub outdated_casks: Vec<OutdatedEntry>,
     pub search_text: String,
     pub outdated_only: bool,
     pub busy: Option<Operation>,
@@ -78,7 +86,7 @@ pub enum Message {
     SearchChanged(String),
     OutdatedToggled(bool),
     UpdateRequested,
-    UpdateFinished(String, Vec<String>, Vec<String>),
+    UpdateFinished(String, Vec<OutdatedEntry>, Vec<OutdatedEntry>),
     UninstallRequested,
     UninstallFinished(String, Vec<PackageKey>, PackageSnapshot),
     ThemeChanged(iced::theme::Mode),

@@ -1,4 +1,6 @@
-use crate::model::{parse_outdated, Package, PackageKey, PackageKind, PackageSnapshot};
+use crate::model::{
+    parse_outdated, OutdatedEntry, Package, PackageKey, PackageKind, PackageSnapshot,
+};
 use std::process::Command;
 
 pub fn packages(kind: PackageKind) -> Vec<Package> {
@@ -33,7 +35,7 @@ pub fn packages(kind: PackageKind) -> Vec<Package> {
     }
 }
 
-pub fn outdated() -> (Vec<String>, Vec<String>) {
+pub fn outdated() -> (Vec<OutdatedEntry>, Vec<OutdatedEntry>) {
     match Command::new("brew").args(["outdated", "--json"]).output() {
         Ok(output) if output.status.success() => match parse_outdated(&output.stdout) {
             Ok(result) => result,

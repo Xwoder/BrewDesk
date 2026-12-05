@@ -4,7 +4,7 @@ A desktop application built with Rust and Iced for viewing and managing packages
 
 ## Features
 
-- On startup, reads the output of `brew list --formula --versions` and `brew list --cask --versions`, displaying each package name on the left and its installed version right-aligned in two separate columns
+- On startup, reads the output of `brew list --formula --versions` and `brew list --cask --versions`, displaying each package name on the left and its installed version right-aligned in two separate columns; when an update is available, the new version from `brew outdated --json` is appended, e.g. `xz 5.8.4 < 5.8.5` or `freecad 1.1.4 != 26.3`
 - Filters Formulae and Casks by name in real time as you type in the search box (case-insensitive, version text is not searched), with the displayed counts updated accordingly
 - The **Outdated only** checkbox narrows both lists to packages reported by `brew outdated --json`; it can be combined with the name filter
 - Clicking the **Update** button runs `brew update` on a background thread; further clicks are ignored while the update runs, and the result is reported in the status bar. Outdated data is refreshed afterwards

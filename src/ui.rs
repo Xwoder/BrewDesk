@@ -1,4 +1,5 @@
-use crate::model::{Message, Operation, Package, PackageKind, State};
+use crate::model::{Message, Operation, OutdatedEntry, Package, PackageKind, State};
+use std::collections::HashMap;
 use iced::widget::{
     button, checkbox, column, container, mouse_area, row, scrollable, text, text_input, Column,
     Space,
@@ -71,12 +72,14 @@ pub fn view(state: &State) -> Element<'_, Message> {
         list(
             format!("Formulae ({formula_count})"),
             filtered(&state.all_formulae, state, &state.outdated_formulae),
+            &state.outdated_formulae,
             state.hovered_package.as_ref(),
             &state.selected_packages,
         ),
         list(
             format!("Casks ({cask_count})"),
             filtered(&state.all_casks, state, &state.outdated_casks),
+            &state.outdated_casks,
             state.hovered_package.as_ref(),
             &state.selected_packages,
         ),
@@ -108,22 +111,35 @@ pub fn theme(state: &State) -> iced::Theme {
 fn filtered<'a>(
     packages: &'a [Package],
     state: &State,
-    outdated: &[String],
+    outdated: &[OutdatedEntry],
 ) -> Vec<&'a Package> {
     let query = state.search_text.trim().to_lowercase();
     packages
         .iter()
         .filter(|package| package.name.to_lowercase().contains(&query))
-        .filter(|package| !state.outdated_only || outdated.iter().any(|name| name == &package.name))
+        .filter(|package| {
+            !state.outdated_only || outdated.iter().any(|entry| entry.name == package.name)
+        })
         .collect()
 }
 
 fn list<'a>(
     title: String,
     packages: Vec<&'a Package>,
+    outdated: &[OutdatedEntry],
     hovered_package: Option<&(PackageKind, String)>,
     selected_packages: &'a std::collections::HashSet<(PackageKind, String)>,
 ) -> Column<'a, Message> {
+    let latest_versions: HashMap<&str, &str> = outdated
+        .iter()
+        .filter_map(|entry| {
+            entry
+                .current_version
+                .as_deref()
+                .map(|version| (entry.name.as_str(), version))
+        })
+        .collect();
+
     let rows = packages
         .into_iter()
         .map(|package| {
@@ -131,6 +147,15 @@ fn list<'a>(
             let is_hovered = hovered_package == Some(&key);
             let is_selected = selected_packages.contains(&key);
             let toggle_key = key.clone();
+            let version = match latest_versions.get(package.name.as_str()) {
+                Some(latest) => format!(
+                    "{} {} {}",
+                    package.version,
+                    package.kind.outdated_operator(),
+                    latest
+                ),
+                None => package.version.clone(),
+            };
 
             mouse_area(
                 container(
@@ -139,7 +164,7 @@ fn list<'a>(
                             Message::PackageSelected(toggle_key.clone(), selected)
                         }),
                         text(package.name.clone()).width(Length::Fill),
-                        text(package.version.clone()).color(color!(0x6b7280)),
+                        text(version).color(color!(0x6b7280)),
                     ]
                     .spacing(12)
                     .padding(iced::padding::vertical(6).horizontal(8).right(16)),
