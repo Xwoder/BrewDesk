@@ -27,7 +27,26 @@ pub fn view(state: &State) -> Element<'_, Message> {
             checkbox(state.outdated_only)
                 .label("Outdated only")
                 .on_toggle(Message::OutdatedToggled),
+            checkbox(state.greedy)
+                .label("--greedy")
+                .on_toggle_maybe(if state.outdated_only {
+                    Some(Message::GreedyToggled)
+                } else {
+                    None
+                }),
             Space::new().width(Length::Fill),
+            button(if state.busy == Some(Operation::Upgrade) {
+                "Upgrading..."
+            } else {
+                "Upgrade"
+            })
+            .on_press_maybe(
+                if state.selected_packages.is_empty() || busy {
+                    None
+                } else {
+                    Some(Message::UpgradeRequested)
+                },
+            ),
             button(if state.busy == Some(Operation::Uninstall) {
                 "Uninstalling..."
             } else {
@@ -66,20 +85,21 @@ pub fn view(state: &State) -> Element<'_, Message> {
     .spacing(8)
     .padding([12, 20]);
 
-    let formula_count = filtered(&state.all_formulae, state, &state.outdated_formulae).len();
-    let cask_count = filtered(&state.all_casks, state, &state.outdated_casks).len();
+    let outdated = state.outdated();
+    let formula_count = filtered(&state.all_formulae, state, &outdated.formulae).len();
+    let cask_count = filtered(&state.all_casks, state, &outdated.casks).len();
     let panels = row![
         list(
             format!("Formulae ({formula_count})"),
-            filtered(&state.all_formulae, state, &state.outdated_formulae),
-            &state.outdated_formulae,
+            filtered(&state.all_formulae, state, &outdated.formulae),
+            &outdated.formulae,
             state.hovered_package.as_ref(),
             &state.selected_packages,
         ),
         list(
             format!("Casks ({cask_count})"),
-            filtered(&state.all_casks, state, &state.outdated_casks),
-            &state.outdated_casks,
+            filtered(&state.all_casks, state, &outdated.casks),
+            &outdated.casks,
             state.hovered_package.as_ref(),
             &state.selected_packages,
         ),
@@ -148,13 +168,13 @@ fn list<'a>(
             let is_selected = selected_packages.contains(&key);
             let toggle_key = key.clone();
             let version = match latest_versions.get(package.name.as_str()) {
-                Some(latest) => format!(
+                Some(latest) if *latest != package.version => format!(
                     "{} {} {}",
                     package.version,
                     package.kind.outdated_operator(),
                     latest
                 ),
-                None => package.version.clone(),
+                _ => package.version.clone(),
             };
 
             mouse_area(

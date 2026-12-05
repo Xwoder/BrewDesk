@@ -53,16 +53,28 @@ pub fn parse_outdated(
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct OutdatedLists {
+    pub formulae: Vec<OutdatedEntry>,
+    pub casks: Vec<OutdatedEntry>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct OutdatedCache {
+    pub normal: OutdatedLists,
+    pub greedy: OutdatedLists,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct PackageSnapshot {
     pub formulae: Vec<Package>,
     pub casks: Vec<Package>,
-    pub outdated_formulae: Vec<OutdatedEntry>,
-    pub outdated_casks: Vec<OutdatedEntry>,
+    pub outdated: OutdatedCache,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
     Update,
+    Upgrade,
     Uninstall,
 }
 
@@ -70,10 +82,10 @@ pub enum Operation {
 pub struct State {
     pub all_formulae: Vec<Package>,
     pub all_casks: Vec<Package>,
-    pub outdated_formulae: Vec<OutdatedEntry>,
-    pub outdated_casks: Vec<OutdatedEntry>,
+    pub outdated_cache: OutdatedCache,
     pub search_text: String,
     pub outdated_only: bool,
+    pub greedy: bool,
     pub busy: Option<Operation>,
     pub update_status: String,
     pub theme_mode: iced::theme::Mode,
@@ -81,12 +93,25 @@ pub struct State {
     pub selected_packages: HashSet<PackageKey>,
 }
 
+impl State {
+    pub fn outdated(&self) -> &OutdatedLists {
+        if self.greedy {
+            &self.outdated_cache.greedy
+        } else {
+            &self.outdated_cache.normal
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Message {
     SearchChanged(String),
     OutdatedToggled(bool),
+    GreedyToggled(bool),
     UpdateRequested,
-    UpdateFinished(String, Vec<OutdatedEntry>, Vec<OutdatedEntry>),
+    UpdateFinished(String, OutdatedCache),
+    UpgradeRequested,
+    UpgradeFinished(String, Vec<PackageKey>, PackageSnapshot),
     UninstallRequested,
     UninstallFinished(String, Vec<PackageKey>, PackageSnapshot),
     ThemeChanged(iced::theme::Mode),

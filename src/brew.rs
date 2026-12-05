@@ -1,5 +1,6 @@
 use crate::model::{
-    parse_outdated, OutdatedEntry, Package, PackageKey, PackageKind, PackageSnapshot,
+    parse_outdated, OutdatedCache, OutdatedEntry, OutdatedLists, Package, PackageKey, PackageKind,
+    PackageSnapshot,
 };
 use std::process::Command;
 
@@ -35,8 +36,13 @@ pub fn packages(kind: PackageKind) -> Vec<Package> {
     }
 }
 
-pub fn outdated() -> (Vec<OutdatedEntry>, Vec<OutdatedEntry>) {
-    match Command::new("brew").args(["outdated", "--json"]).output() {
+pub fn outdated(greedy: bool) -> (Vec<OutdatedEntry>, Vec<OutdatedEntry>) {
+    let mut command = Command::new("brew");
+    command.args(["outdated", "--json"]);
+    if greedy {
+        command.arg("--greedy");
+    }
+    match command.output() {
         Ok(output) if output.status.success() => match parse_outdated(&output.stdout) {
             Ok(result) => result,
             Err(error) => {
@@ -58,6 +64,18 @@ pub fn outdated() -> (Vec<OutdatedEntry>, Vec<OutdatedEntry>) {
     }
 }
 
+pub fn outdated_cache() -> OutdatedCache {
+    let (formulae, casks) = outdated(false);
+    let (greedy_formulae, greedy_casks) = outdated(true);
+    OutdatedCache {
+        normal: OutdatedLists { formulae, casks },
+        greedy: OutdatedLists {
+            formulae: greedy_formulae,
+            casks: greedy_casks,
+        },
+    }
+}
+
 pub fn update() -> String {
     match Command::new("brew").arg("update").output() {
         Ok(output) if output.status.success() => "brew update finished.".to_string(),
@@ -67,6 +85,84 @@ pub fn update() -> String {
         ),
         Err(error) => format!("failed to run brew: {error}"),
     }
+}
+
+fn split_keys(keys: &[PackageKey]) -> (Vec<String>, Vec<String>) {
+    let formulae = keys
+        .iter()
+        .filter(|(kind, _)| *kind == PackageKind::Formula)
+        .map(|(_, name)| name.clone())
+        .collect();
+    let casks = keys
+        .iter()
+        .filter(|(kind, _)| *kind == PackageKind::Cask)
+        .map(|(_, name)| name.clone())
+        .collect();
+    (formulae, casks)
+}
+
+fn upgrade_batch(names: &[String], kind: PackageKind, greedy: bool) -> (String, bool) {
+    let mut command = Command::new("brew");
+    command.arg("upgrade");
+    if kind == PackageKind::Cask {
+        command.arg("--cask");
+        if greedy {
+            command.arg("--greedy");
+        }
+    }
+    command.args(names);
+    match command.output() {
+        Ok(output) if output.status.success() => (
+            format!(
+                "upgraded {} {}",
+                if kind == PackageKind::Cask {
+                    "cask(s)"
+                } else {
+                    "formula(e)"
+                },
+                names.join(", ")
+            ),
+            true,
+        ),
+        Ok(output) => (
+            format!(
+                "brew upgrade failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+            false,
+        ),
+        Err(error) => (format!("failed to run brew: {error}"), false),
+    }
+}
+
+pub fn upgrade(keys: &[PackageKey], greedy: bool) -> (String, Vec<PackageKey>) {
+    let (formulae, casks) = split_keys(keys);
+    let mut messages = Vec::new();
+    let mut upgraded = Vec::new();
+
+    if !formulae.is_empty() {
+        let (message, succeeded) = upgrade_batch(&formulae, PackageKind::Formula, greedy);
+        messages.push(message);
+        if succeeded {
+            upgraded.extend(
+                formulae
+                    .into_iter()
+                    .map(|name| (PackageKind::Formula, name)),
+            );
+        }
+    }
+    if !casks.is_empty() {
+        let (message, succeeded) = upgrade_batch(&casks, PackageKind::Cask, greedy);
+        messages.push(message);
+        if succeeded {
+            upgraded.extend(casks.into_iter().map(|name| (PackageKind::Cask, name)));
+        }
+    }
+    if messages.is_empty() {
+        messages.push("nothing to upgrade".to_string());
+    }
+
+    (messages.join(" "), upgraded)
 }
 
 fn uninstall_batch(names: &[String], kind: PackageKind) -> (String, bool) {
@@ -101,17 +197,7 @@ fn uninstall_batch(names: &[String], kind: PackageKind) -> (String, bool) {
 }
 
 pub fn uninstall(keys: &[PackageKey]) -> (String, Vec<PackageKey>) {
-    let formulae: Vec<String> = keys
-        .iter()
-        .filter(|(kind, _)| *kind == PackageKind::Formula)
-        .map(|(_, name)| name.clone())
-        .collect();
-    let casks: Vec<String> = keys
-        .iter()
-        .filter(|(kind, _)| *kind == PackageKind::Cask)
-        .map(|(_, name)| name.clone())
-        .collect();
-
+    let (formulae, casks) = split_keys(keys);
     let mut messages = Vec::new();
     let mut removed = Vec::new();
 
@@ -141,11 +227,9 @@ pub fn uninstall(keys: &[PackageKey]) -> (String, Vec<PackageKey>) {
 }
 
 pub fn snapshot() -> PackageSnapshot {
-    let (outdated_formulae, outdated_casks) = outdated();
     PackageSnapshot {
         formulae: packages(PackageKind::Formula),
         casks: packages(PackageKind::Cask),
-        outdated_formulae,
-        outdated_casks,
+        outdated: outdated_cache(),
     }
 }

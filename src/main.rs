@@ -24,12 +24,10 @@ where
 }
 
 fn boot() -> (State, Task<Message>) {
-    let (outdated_formulae, outdated_casks) = brew::outdated();
     let state = State {
         all_formulae: brew::packages(PackageKind::Formula),
         all_casks: brew::packages(PackageKind::Cask),
-        outdated_formulae,
-        outdated_casks,
+        outdated_cache: brew::outdated_cache(),
         update_status: "Ready".to_string(),
         theme_mode: iced::theme::Mode::Light,
         ..State::default()
@@ -40,7 +38,17 @@ fn boot() -> (State, Task<Message>) {
 fn update(state: &mut State, message: Message) -> Task<Message> {
     match message {
         Message::SearchChanged(text) => state.search_text = text,
-        Message::OutdatedToggled(value) => state.outdated_only = value,
+        Message::OutdatedToggled(value) => {
+            state.outdated_only = value;
+            if !value {
+                state.greedy = false;
+            }
+        }
+        Message::GreedyToggled(value) => {
+            if state.outdated_only {
+                state.greedy = value;
+            }
+        }
         Message::ThemeChanged(mode) => state.theme_mode = mode,
         Message::PackageHovered(key, entered) => {
             state.hovered_package = if entered {
@@ -68,18 +76,54 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             return run_blocking(
                 || {
                     let message = brew::update();
-                    let (outdated_formulae, outdated_casks) = brew::outdated();
-                    (message, outdated_formulae, outdated_casks)
+                    let outdated_cache = brew::outdated_cache();
+                    (message, outdated_cache)
                 },
-                ("update thread failed".to_string(), Vec::new(), Vec::new()),
-                |(message, formulae, casks)| Message::UpdateFinished(message, formulae, casks),
+                ("update thread failed".to_string(), Default::default()),
+                |(message, outdated_cache)| Message::UpdateFinished(message, outdated_cache),
             )
         }
-        Message::UpdateFinished(message, outdated_formulae, outdated_casks) => {
+        Message::UpdateFinished(message, outdated_cache) => {
             state.busy = None;
             state.update_status = message;
-            state.outdated_formulae = outdated_formulae;
-            state.outdated_casks = outdated_casks;
+            state.outdated_cache = outdated_cache;
+        }
+        Message::UpgradeRequested => {
+            if state.busy.is_some() || state.selected_packages.is_empty() {
+                return Task::none();
+            }
+            state.busy = Some(Operation::Upgrade);
+            state.update_status = "Upgrading...".to_string();
+            let greedy = state.greedy;
+
+            let selections: Vec<_> = state.selected_packages.iter().cloned().collect();
+
+            return run_blocking(
+                move || {
+                    let (message, upgraded) = brew::upgrade(&selections, greedy);
+                    let snapshot = brew::snapshot();
+                    (message, upgraded, snapshot)
+                },
+                (
+                    "upgrade thread failed".to_string(),
+                    Vec::new(),
+                    PackageSnapshot::default(),
+                ),
+                |(message, upgraded, snapshot)| {
+                    Message::UpgradeFinished(message, upgraded, snapshot)
+                },
+            )
+        }
+        Message::UpgradeFinished(message, upgraded, snapshot) => {
+            state.busy = None;
+            state.update_status = message;
+            state.all_formulae = snapshot.formulae;
+            state.all_casks = snapshot.casks;
+            state.outdated_cache = snapshot.outdated;
+            for key in &upgraded {
+                state.selected_packages.remove(key);
+            }
+            state.hovered_package = None;
         }
         Message::UninstallRequested => {
             if state.busy.is_some() || state.selected_packages.is_empty() {
@@ -111,8 +155,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             state.update_status = message;
             state.all_formulae = snapshot.formulae;
             state.all_casks = snapshot.casks;
-            state.outdated_formulae = snapshot.outdated_formulae;
-            state.outdated_casks = snapshot.outdated_casks;
+            state.outdated_cache = snapshot.outdated;
             for key in &removed {
                 state.selected_packages.remove(key);
             }
