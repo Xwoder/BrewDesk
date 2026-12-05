@@ -1,5 +1,5 @@
 use crate::model::{Message, Operation, OutdatedEntry, Package, PackageKey, State};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use iced::widget::{
     button, checkbox, column, container, mouse_area, row, scrollable, text, text_input, Column,
     Space,
@@ -94,7 +94,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
             filtered(&state.all_formulae, state, &outdated.formulae),
             &outdated.formulae,
             state.hovered_package.as_ref(),
-            &state.active_upgrade,
+            &state.active_upgrade_tasks,
             &state.selected_packages,
         ),
         list(
@@ -102,7 +102,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
             filtered(&state.all_casks, state, &outdated.casks),
             &outdated.casks,
             state.hovered_package.as_ref(),
-            &state.active_upgrade,
+            &state.active_upgrade_tasks,
             &state.selected_packages,
         ),
     ]
@@ -151,8 +151,8 @@ fn list<'a>(
     packages: Vec<&'a Package>,
     outdated: &[OutdatedEntry],
     hovered_package: Option<&PackageKey>,
-    active_upgrade: &std::collections::HashSet<PackageKey>,
-    selected_packages: &'a std::collections::HashSet<PackageKey>,
+    active_upgrade_tasks: &HashMap<u64, HashSet<PackageKey>>,
+    selected_packages: &'a HashSet<PackageKey>,
 ) -> Column<'a, Message> {
     let latest_versions: HashMap<&str, &str> = outdated
         .iter()
@@ -170,7 +170,9 @@ fn list<'a>(
             let key: PackageKey = (package.kind, package.name.clone());
             let is_hovered = hovered_package == Some(&key);
             let is_selected = selected_packages.contains(&key);
-            let is_upgrading = active_upgrade.contains(&key);
+            let is_upgrading = active_upgrade_tasks
+                .values()
+                .any(|keys| keys.contains(&key));
             let toggle_key = key.clone();
             let upgrade_key = key.clone();
             let exit_key = key.clone();

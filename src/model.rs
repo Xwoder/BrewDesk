@@ -97,7 +97,6 @@ pub struct State {
     pub theme_mode: iced::theme::Mode,
     pub hovered_package: Option<PackageKey>,
     pub selected_packages: HashSet<PackageKey>,
-    pub active_upgrade: HashSet<PackageKey>,
     pub active_upgrade_tasks: HashMap<u64, HashSet<PackageKey>>,
     pub next_upgrade_job_id: u64,
     pub upgrade_queue: VecDeque<UpgradeJob>,
@@ -114,15 +113,6 @@ impl State {
 
     pub fn is_busy(&self) -> bool {
         self.busy.is_some() || self.refreshing || !self.active_upgrade_tasks.is_empty()
-    }
-
-    pub fn refresh_active_upgrade(&mut self) {
-        self.active_upgrade = self
-            .active_upgrade_tasks
-            .values()
-            .flatten()
-            .cloned()
-            .collect();
     }
 }
 

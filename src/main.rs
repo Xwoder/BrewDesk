@@ -58,7 +58,6 @@ fn spawn_upgrade(state: &mut State, keys: Vec<PackageKey>, greedy: bool) -> Task
     state
         .active_upgrade_tasks
         .insert(job_id, keys.iter().cloned().collect());
-    state.refresh_active_upgrade();
 
     let count = state.active_upgrade_tasks.len();
     state.update_status = if count == 1 {
@@ -175,8 +174,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::UpgradeFinished(job_id, message, requested, upgraded) => {
             state.active_upgrade_tasks.remove(&job_id);
-            state.refresh_active_upgrade();
-            for key in &requested {
+                    for key in &requested {
                 if !upgraded.contains(key) {
                     state.selected_packages.insert(key.clone());
                 }
@@ -257,4 +255,29 @@ fn main() -> iced::Result {
         .subscription(subscription)
         .theme(ui::theme)
         .run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_upgrades_are_tracked_for_spinners() {
+        let mut state = State::default();
+        let first = (PackageKind::Formula, "first".to_string());
+        let second = (PackageKind::Formula, "second".to_string());
+
+        let _ = start_upgrade(&mut state, vec![first.clone()]);
+        let _ = start_upgrade(&mut state, vec![second.clone()]);
+
+        assert_eq!(state.active_upgrade_tasks.len(), 2);
+        assert!(state
+            .active_upgrade_tasks
+            .values()
+            .any(|keys| keys.contains(&first)));
+        assert!(state
+            .active_upgrade_tasks
+            .values()
+            .any(|keys| keys.contains(&second)));
+    }
 }
