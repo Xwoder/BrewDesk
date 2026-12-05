@@ -25,35 +25,61 @@ where
     )
 }
 
-fn run_upgrade(keys: Vec<PackageKey>, greedy: bool) -> Task<Message> {
+fn run_upgrade(job_id: u64, keys: Vec<PackageKey>, greedy: bool) -> Task<Message> {
     let requested = keys.clone();
+    let fallback_requested = requested.clone();
     run_blocking(
         move || {
             let (message, upgraded) = brew::upgrade(&keys, greedy);
-            let snapshot = brew::snapshot();
-            (message, requested, upgraded, snapshot)
+            (message, requested, upgraded)
         },
         (
             "upgrade thread failed".to_string(),
+            fallback_requested,
             Vec::new(),
-            Vec::new(),
-            PackageSnapshot::default(),
         ),
-        |(message, requested, upgraded, snapshot)| {
-            Message::UpgradeFinished(message, requested, upgraded, snapshot)
+        move |(message, requested, upgraded)| {
+            Message::UpgradeFinished(job_id, message, requested, upgraded)
         },
     )
 }
 
-fn next_queued_upgrade(state: &mut State) -> Task<Message> {
-    if let Some(job) = state.upgrade_queue.pop_front() {
-        state.busy = Some(Operation::Upgrade);
-        state.update_status = "Upgrading...".to_string();
-        state.active_upgrade = job.keys.iter().cloned().collect();
-        run_upgrade(job.keys, job.greedy)
+fn run_refresh(status: String) -> Task<Message> {
+    run_blocking(
+        brew::snapshot,
+        PackageSnapshot::default(),
+        move |snapshot| Message::RefreshFinished(status, snapshot),
+    )
+}
+
+fn spawn_upgrade(state: &mut State, keys: Vec<PackageKey>, greedy: bool) -> Task<Message> {
+    let job_id = state.next_upgrade_job_id;
+    state.next_upgrade_job_id += 1;
+    state
+        .active_upgrade_tasks
+        .insert(job_id, keys.iter().cloned().collect());
+    state.refresh_active_upgrade();
+
+    let count = state.active_upgrade_tasks.len();
+    state.update_status = if count == 1 {
+        "Upgrading...".to_string()
     } else {
-        Task::none()
+        format!("Upgrading {count} batches...")
+    };
+    run_upgrade(job_id, keys, greedy)
+}
+
+fn start_queued_upgrades(state: &mut State) -> Task<Message> {
+    let queued: Vec<UpgradeJob> = state.upgrade_queue.drain(..).collect();
+    if queued.is_empty() {
+        return Task::none();
     }
+
+    let mut tasks = Vec::with_capacity(queued.len());
+    for job in queued {
+        tasks.push(spawn_upgrade(state, job.keys, job.greedy));
+    }
+    Task::batch(tasks)
 }
 
 fn start_upgrade(state: &mut State, keys: Vec<PackageKey>) -> Task<Message> {
@@ -65,7 +91,7 @@ fn start_upgrade(state: &mut State, keys: Vec<PackageKey>) -> Task<Message> {
     }
     let greedy = state.greedy;
 
-    if state.busy.is_some() {
+    if state.busy.is_some() || state.refreshing {
         let count = keys.len();
         state
             .upgrade_queue
@@ -74,10 +100,7 @@ fn start_upgrade(state: &mut State, keys: Vec<PackageKey>) -> Task<Message> {
         return Task::none();
     }
 
-    state.busy = Some(Operation::Upgrade);
-    state.update_status = "Upgrading...".to_string();
-    state.active_upgrade = keys.iter().cloned().collect();
-    run_upgrade(keys, greedy)
+    spawn_upgrade(state, keys, greedy)
 }
 
 fn boot() -> (State, Task<Message>) {
@@ -124,7 +147,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             }
         }
         Message::UpdateRequested => {
-            if state.busy.is_some() {
+            if state.is_busy() {
                 return Task::none();
             }
             state.busy = Some(Operation::Update);
@@ -144,30 +167,46 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             state.busy = None;
             state.update_status = message;
             state.outdated_cache = outdated_cache;
-            return next_queued_upgrade(state);
+            return start_queued_upgrades(state);
         }
         Message::UpgradeRequested => {
             let selections: Vec<_> = state.selected_packages.iter().cloned().collect();
             return start_upgrade(state, selections);
         }
-        Message::UpgradeFinished(message, requested, upgraded, snapshot) => {
-            state.busy = None;
-            state.active_upgrade.clear();
-            state.update_status = message;
-            state.all_formulae = snapshot.formulae;
-            state.all_casks = snapshot.casks;
-            state.outdated_cache = snapshot.outdated;
+        Message::UpgradeFinished(job_id, message, requested, upgraded) => {
+            state.active_upgrade_tasks.remove(&job_id);
+            state.refresh_active_upgrade();
             for key in &requested {
                 if !upgraded.contains(key) {
                     state.selected_packages.insert(key.clone());
                 }
             }
             state.hovered_package = None;
-            return next_queued_upgrade(state);
+
+            let remaining = state.active_upgrade_tasks.len();
+            state.update_status = if remaining == 0 {
+                format!("{message} Refreshing...")
+            } else {
+                format!("{message} {remaining} upgrade batch(es) still running")
+            };
+
+            if remaining == 0 && state.busy.is_none() && !state.refreshing {
+                state.refreshing = true;
+                return run_refresh(message);
+            }
+            return Task::none();
+        }
+        Message::RefreshFinished(message, snapshot) => {
+            state.refreshing = false;
+            state.update_status = message;
+            state.all_formulae = snapshot.formulae;
+            state.all_casks = snapshot.casks;
+            state.outdated_cache = snapshot.outdated;
+            return start_queued_upgrades(state);
         }
         Message::RowUpgradeRequested(key) => return start_upgrade(state, vec![key]),
         Message::UninstallRequested => {
-            if state.busy.is_some() || state.selected_packages.is_empty() {
+            if state.is_busy() || state.selected_packages.is_empty() {
                 return Task::none();
             }
             state.busy = Some(Operation::Uninstall);
@@ -201,7 +240,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 state.selected_packages.remove(key);
             }
             state.hovered_package = None;
-            return next_queued_upgrade(state);
+            return start_queued_upgrades(state);
         }
     }
     Task::none()

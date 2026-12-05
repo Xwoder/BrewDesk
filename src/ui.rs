@@ -25,7 +25,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
         ..Default::default()
     });
 
-    let busy = state.busy.is_some();
+    let busy = state.is_busy();
     let toolbar = column![
         row![
             checkbox(state.outdated_only)

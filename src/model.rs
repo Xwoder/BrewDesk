@@ -1,5 +1,5 @@
 use serde::Deserialize;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PackageKind {
@@ -74,7 +74,6 @@ pub struct PackageSnapshot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
     Update,
-    Upgrade,
     Uninstall,
 }
 
@@ -93,11 +92,14 @@ pub struct State {
     pub outdated_only: bool,
     pub greedy: bool,
     pub busy: Option<Operation>,
+    pub refreshing: bool,
     pub update_status: String,
     pub theme_mode: iced::theme::Mode,
     pub hovered_package: Option<PackageKey>,
     pub selected_packages: HashSet<PackageKey>,
     pub active_upgrade: HashSet<PackageKey>,
+    pub active_upgrade_tasks: HashMap<u64, HashSet<PackageKey>>,
+    pub next_upgrade_job_id: u64,
     pub upgrade_queue: VecDeque<UpgradeJob>,
 }
 
@@ -109,6 +111,19 @@ impl State {
             &self.outdated_cache.normal
         }
     }
+
+    pub fn is_busy(&self) -> bool {
+        self.busy.is_some() || self.refreshing || !self.active_upgrade_tasks.is_empty()
+    }
+
+    pub fn refresh_active_upgrade(&mut self) {
+        self.active_upgrade = self
+            .active_upgrade_tasks
+            .values()
+            .flatten()
+            .cloned()
+            .collect();
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -119,7 +134,8 @@ pub enum Message {
     UpdateRequested,
     UpdateFinished(String, OutdatedCache),
     UpgradeRequested,
-    UpgradeFinished(String, Vec<PackageKey>, Vec<PackageKey>, PackageSnapshot),
+    UpgradeFinished(u64, String, Vec<PackageKey>, Vec<PackageKey>),
+    RefreshFinished(String, PackageSnapshot),
     RowUpgradeRequested(PackageKey),
     UninstallRequested,
     UninstallFinished(String, Vec<PackageKey>, PackageSnapshot),
