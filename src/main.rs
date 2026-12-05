@@ -49,6 +49,7 @@ fn next_queued_upgrade(state: &mut State) -> Task<Message> {
     if let Some(job) = state.upgrade_queue.pop_front() {
         state.busy = Some(Operation::Upgrade);
         state.update_status = "Upgrading...".to_string();
+        state.active_upgrade = job.keys.iter().cloned().collect();
         run_upgrade(job.keys, job.greedy)
     } else {
         Task::none()
@@ -75,6 +76,7 @@ fn start_upgrade(state: &mut State, keys: Vec<PackageKey>) -> Task<Message> {
 
     state.busy = Some(Operation::Upgrade);
     state.update_status = "Upgrading...".to_string();
+    state.active_upgrade = keys.iter().cloned().collect();
     run_upgrade(keys, greedy)
 }
 
@@ -150,6 +152,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::UpgradeFinished(message, requested, upgraded, snapshot) => {
             state.busy = None;
+            state.active_upgrade.clear();
             state.update_status = message;
             state.all_formulae = snapshot.formulae;
             state.all_casks = snapshot.casks;

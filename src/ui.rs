@@ -7,7 +7,7 @@ use iced::widget::{
 use iced::{
     alignment::Vertical, color, Border, Color, Element, Length, Shadow, Vector,
 };
-use iced_aw::ContextMenu;
+use iced_aw::{ContextMenu, Spinner};
 
 pub fn view(state: &State) -> Element<'_, Message> {
     let header = container(
@@ -94,6 +94,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
             filtered(&state.all_formulae, state, &outdated.formulae),
             &outdated.formulae,
             state.hovered_package.as_ref(),
+            &state.active_upgrade,
             &state.selected_packages,
         ),
         list(
@@ -101,6 +102,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
             filtered(&state.all_casks, state, &outdated.casks),
             &outdated.casks,
             state.hovered_package.as_ref(),
+            &state.active_upgrade,
             &state.selected_packages,
         ),
     ]
@@ -149,6 +151,7 @@ fn list<'a>(
     packages: Vec<&'a Package>,
     outdated: &[OutdatedEntry],
     hovered_package: Option<&PackageKey>,
+    active_upgrade: &std::collections::HashSet<PackageKey>,
     selected_packages: &'a std::collections::HashSet<PackageKey>,
 ) -> Column<'a, Message> {
     let latest_versions: HashMap<&str, &str> = outdated
@@ -167,6 +170,7 @@ fn list<'a>(
             let key: PackageKey = (package.kind, package.name.clone());
             let is_hovered = hovered_package == Some(&key);
             let is_selected = selected_packages.contains(&key);
+            let is_upgrading = active_upgrade.contains(&key);
             let toggle_key = key.clone();
             let upgrade_key = key.clone();
             let exit_key = key.clone();
@@ -180,12 +184,20 @@ fn list<'a>(
                 _ => package.version.clone(),
             };
 
+            let leading: Element<'a, Message> = if is_upgrading {
+                Spinner::new().width(18).height(18).into()
+            } else {
+                checkbox(is_selected)
+                    .on_toggle(move |selected| {
+                        Message::PackageSelected(toggle_key.clone(), selected)
+                    })
+                    .into()
+            };
+
             let base = mouse_area(
                 container(
                     row![
-                        checkbox(is_selected).on_toggle(move |selected| {
-                            Message::PackageSelected(toggle_key.clone(), selected)
-                        }),
+                        leading,
                         text(package.name.clone()).width(Length::Fill),
                         text(version).color(color!(0x6b7280)),
                     ]

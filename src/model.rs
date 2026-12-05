@@ -97,6 +97,7 @@ pub struct State {
     pub theme_mode: iced::theme::Mode,
     pub hovered_package: Option<PackageKey>,
     pub selected_packages: HashSet<PackageKey>,
+    pub active_upgrade: HashSet<PackageKey>,
     pub upgrade_queue: VecDeque<UpgradeJob>,
 }
 
