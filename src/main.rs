@@ -3,7 +3,7 @@ mod model;
 mod ui;
 
 use iced::Task;
-use model::{Message, Operation, PackageKind, PackageSnapshot, State};
+use model::{Message, Operation, PackageKey, PackageKind, PackageSnapshot, State};
 
 fn run_blocking<T, F, M>(job: F, fallback: T, map: M) -> Task<Message>
 where
@@ -20,6 +20,29 @@ where
             receiver.await.unwrap_or(fallback)
         },
         map,
+    )
+}
+
+fn start_upgrade(state: &mut State, keys: Vec<PackageKey>) -> Task<Message> {
+    if state.busy.is_some() || keys.is_empty() {
+        return Task::none();
+    }
+    state.busy = Some(Operation::Upgrade);
+    state.update_status = "Upgrading...".to_string();
+    let greedy = state.greedy;
+
+    run_blocking(
+        move || {
+            let (message, upgraded) = brew::upgrade(&keys, greedy);
+            let snapshot = brew::snapshot();
+            (message, upgraded, snapshot)
+        },
+        (
+            "upgrade thread failed".to_string(),
+            Vec::new(),
+            PackageSnapshot::default(),
+        ),
+        |(message, upgraded, snapshot)| Message::UpgradeFinished(message, upgraded, snapshot),
     )
 }
 
@@ -89,30 +112,8 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             state.outdated_cache = outdated_cache;
         }
         Message::UpgradeRequested => {
-            if state.busy.is_some() || state.selected_packages.is_empty() {
-                return Task::none();
-            }
-            state.busy = Some(Operation::Upgrade);
-            state.update_status = "Upgrading...".to_string();
-            let greedy = state.greedy;
-
             let selections: Vec<_> = state.selected_packages.iter().cloned().collect();
-
-            return run_blocking(
-                move || {
-                    let (message, upgraded) = brew::upgrade(&selections, greedy);
-                    let snapshot = brew::snapshot();
-                    (message, upgraded, snapshot)
-                },
-                (
-                    "upgrade thread failed".to_string(),
-                    Vec::new(),
-                    PackageSnapshot::default(),
-                ),
-                |(message, upgraded, snapshot)| {
-                    Message::UpgradeFinished(message, upgraded, snapshot)
-                },
-            )
+            return start_upgrade(state, selections);
         }
         Message::UpgradeFinished(message, upgraded, snapshot) => {
             state.busy = None;
@@ -125,6 +126,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             }
             state.hovered_package = None;
         }
+        Message::RowUpgradeRequested(key) => return start_upgrade(state, vec![key]),
         Message::UninstallRequested => {
             if state.busy.is_some() || state.selected_packages.is_empty() {
                 return Task::none();

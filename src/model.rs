@@ -112,6 +112,7 @@ pub enum Message {
     UpdateFinished(String, OutdatedCache),
     UpgradeRequested,
     UpgradeFinished(String, Vec<PackageKey>, PackageSnapshot),
+    RowUpgradeRequested(PackageKey),
     UninstallRequested,
     UninstallFinished(String, Vec<PackageKey>, PackageSnapshot),
     ThemeChanged(iced::theme::Mode),

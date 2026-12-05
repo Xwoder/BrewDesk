@@ -1,10 +1,13 @@
-use crate::model::{Message, Operation, OutdatedEntry, Package, PackageKind, State};
+use crate::model::{Message, Operation, OutdatedEntry, Package, PackageKey, State};
 use std::collections::HashMap;
 use iced::widget::{
     button, checkbox, column, container, mouse_area, row, scrollable, text, text_input, Column,
     Space,
 };
-use iced::{alignment::Vertical, color, Element, Length};
+use iced::{
+    alignment::Vertical, color, Border, Color, Element, Length, Shadow, Vector,
+};
+use iced_aw::ContextMenu;
 
 pub fn view(state: &State) -> Element<'_, Message> {
     let header = container(
@@ -150,8 +153,8 @@ fn list<'a>(
     title: String,
     packages: Vec<&'a Package>,
     outdated: &[OutdatedEntry],
-    hovered_package: Option<&(PackageKind, String)>,
-    selected_packages: &'a std::collections::HashSet<(PackageKind, String)>,
+    hovered_package: Option<&PackageKey>,
+    selected_packages: &'a std::collections::HashSet<PackageKey>,
 ) -> Column<'a, Message> {
     let latest_versions: HashMap<&str, &str> = outdated
         .iter()
@@ -166,10 +169,12 @@ fn list<'a>(
     let rows = packages
         .into_iter()
         .map(|package| {
-            let key = (package.kind, package.name.clone());
+            let key: PackageKey = (package.kind, package.name.clone());
             let is_hovered = hovered_package == Some(&key);
             let is_selected = selected_packages.contains(&key);
             let toggle_key = key.clone();
+            let upgrade_key = key.clone();
+            let exit_key = key.clone();
             let version = match latest_versions.get(package.name.as_str()) {
                 Some(latest) if *latest != package.version => format!(
                     "{} {} {}",
@@ -180,7 +185,7 @@ fn list<'a>(
                 _ => package.version.clone(),
             };
 
-            mouse_area(
+            let base = mouse_area(
                 container(
                     row![
                         checkbox(is_selected).on_toggle(move |selected| {
@@ -204,7 +209,47 @@ fn list<'a>(
                 }),
             )
             .on_enter(Message::PackageHovered(key.clone(), true))
-            .on_exit(Message::PackageHovered(key, false))
+            .on_exit(Message::PackageHovered(exit_key, false));
+
+            ContextMenu::new(base, move || {
+                container(
+                    button("Upgrade")
+                        .padding([6, 12])
+                        .on_press(Message::RowUpgradeRequested(upgrade_key.clone()))
+                        .style(
+                            |theme: &iced::Theme, status: button::Status| button::Style {
+                                background: match status {
+                                    button::Status::Hovered | button::Status::Pressed => Some(
+                                        theme.extended_palette().background.weak.color.into(),
+                                    ),
+                                    _ => None,
+                                },
+                                text_color: theme.palette().text,
+                                border: Border::default(),
+                                ..Default::default()
+                            },
+                        ),
+                )
+                .padding(2)
+                .style(|theme: &iced::Theme| container::Style {
+                    background: Some(theme.palette().background.into()),
+                    border: Border {
+                        color: theme.extended_palette().background.strong.color,
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    shadow: Shadow {
+                        color: Color {
+                            a: 0.18,
+                            ..theme.palette().text
+                        },
+                        offset: Vector::new(0.0, 2.0),
+                        blur_radius: 6.0,
+                    },
+                    ..Default::default()
+                })
+                .into()
+            })
             .into()
         })
         .collect::<Vec<Element<'a, Message>>>();
