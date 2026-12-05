@@ -39,13 +39,8 @@ pub fn view(state: &State) -> Element<'_, Message> {
                     None
                 }),
             Space::new().width(Length::Fill),
-            button(if state.busy == Some(Operation::Upgrade) {
-                "Upgrading..."
-            } else {
-                "Upgrade"
-            })
-            .on_press_maybe(
-                if state.selected_packages.is_empty() || busy {
+            button("Upgrade").on_press_maybe(
+                if state.selected_packages.is_empty() {
                     None
                 } else {
                     Some(Message::UpgradeRequested)

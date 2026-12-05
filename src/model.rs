@@ -1,5 +1,5 @@
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PackageKind {
@@ -78,6 +78,12 @@ pub enum Operation {
     Uninstall,
 }
 
+#[derive(Clone, Debug)]
+pub struct UpgradeJob {
+    pub keys: Vec<PackageKey>,
+    pub greedy: bool,
+}
+
 #[derive(Default)]
 pub struct State {
     pub all_formulae: Vec<Package>,
@@ -91,6 +97,7 @@ pub struct State {
     pub theme_mode: iced::theme::Mode,
     pub hovered_package: Option<PackageKey>,
     pub selected_packages: HashSet<PackageKey>,
+    pub upgrade_queue: VecDeque<UpgradeJob>,
 }
 
 impl State {
@@ -111,7 +118,7 @@ pub enum Message {
     UpdateRequested,
     UpdateFinished(String, OutdatedCache),
     UpgradeRequested,
-    UpgradeFinished(String, Vec<PackageKey>, PackageSnapshot),
+    UpgradeFinished(String, Vec<PackageKey>, Vec<PackageKey>, PackageSnapshot),
     RowUpgradeRequested(PackageKey),
     UninstallRequested,
     UninstallFinished(String, Vec<PackageKey>, PackageSnapshot),

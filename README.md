@@ -8,7 +8,7 @@ A desktop application built with Rust and Iced for viewing and managing packages
 - Filters Formulae and Casks by name in real time as you type in the search box (case-insensitive, version text is not searched), with the displayed counts updated accordingly
 - The **Outdated only** checkbox narrows both lists to packages reported by `brew outdated --json`; it can be combined with the name filter
 - The **--greedy** checkbox switches to the `brew outdated --greedy --json` results, including casks with `:latest` or auto-updates that would otherwise be skipped; it is only available while **Outdated only** is checked, and is reset to off when that checkbox is cleared. Both modes are cached at startup, so toggling is instant and no command is run
-- With one or more packages selected, the **Upgrade** button becomes clickable and runs `brew upgrade` for the selected formulae and `brew upgrade --cask` for the selected casks on a background thread (adding `--greedy` for casks when that option is on); the package lists and both cached outdated lists are refreshed afterwards
+- With one or more packages selected, the **Upgrade** button becomes clickable and runs `brew upgrade` for the selected formulae and `brew upgrade --cask` for the selected casks on a background thread (adding `--greedy` for casks when that option is on); it stays clickable while another operation runs and queues requests to be executed one after another; the package lists and both cached outdated lists are refreshed afterwards
 - Right-clicking a package row opens an `iced_aw` context menu at the pointer with an **Upgrade** action that upgrades only that Formula/Cask; clicking outside or pressing Esc closes it
 - Clicking the **Update** button runs `brew update` on a background thread; further clicks are ignored while the update runs, and the result is reported in the status bar. Outdated data is refreshed afterwards
 - Follows the system light/dark theme, including live theme changes
@@ -39,7 +39,7 @@ cargo build --release
 3. Type into the **Filter by name...** field to filter both lists.
 4. Check **Outdated only** to show only formulae and casks that have an updated version available; this works together with the name filter.
 5. While **Outdated only** is checked, **--greedy** becomes clickable and switches to the cached `brew outdated --greedy --json` results, which also report casks with `:latest` or auto-updates; no command is run when toggling. Clearing **Outdated only** disables and resets **--greedy**.
-6. Select package rows with their checkboxes; **Upgrade** and **Uninstall** become clickable. **Upgrade** runs `brew upgrade` for the chosen formulae and casks, then clears those selections and refreshes the lists.
+6. Select package rows with their checkboxes; **Upgrade** and **Uninstall** become clickable. **Upgrade** runs `brew upgrade` for the chosen formulae and casks, then refreshes the lists. You can select more packages and click **Upgrade** again while it is running; the new request is queued and runs after the current one finishes.
 7. Right-click any row to open the context menu at the pointer and upgrade just that Formula/Cask without changing the checkbox selections; click outside or press Esc to dismiss it.
 8. Click **Update** in the top-right corner to run `brew update`. The status bar shows `Updating Homebrew...` while it runs and displays the success or failure message when finished, then refreshes both cached outdated lists.
 

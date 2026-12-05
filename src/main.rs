@@ -3,7 +3,9 @@ mod model;
 mod ui;
 
 use iced::Task;
-use model::{Message, Operation, PackageKey, PackageKind, PackageSnapshot, State};
+use model::{
+    Message, Operation, PackageKey, PackageKind, PackageSnapshot, State, UpgradeJob,
+};
 
 fn run_blocking<T, F, M>(job: F, fallback: T, map: M) -> Task<Message>
 where
@@ -23,27 +25,57 @@ where
     )
 }
 
-fn start_upgrade(state: &mut State, keys: Vec<PackageKey>) -> Task<Message> {
-    if state.busy.is_some() || keys.is_empty() {
-        return Task::none();
-    }
-    state.busy = Some(Operation::Upgrade);
-    state.update_status = "Upgrading...".to_string();
-    let greedy = state.greedy;
-
+fn run_upgrade(keys: Vec<PackageKey>, greedy: bool) -> Task<Message> {
+    let requested = keys.clone();
     run_blocking(
         move || {
             let (message, upgraded) = brew::upgrade(&keys, greedy);
             let snapshot = brew::snapshot();
-            (message, upgraded, snapshot)
+            (message, requested, upgraded, snapshot)
         },
         (
             "upgrade thread failed".to_string(),
             Vec::new(),
+            Vec::new(),
             PackageSnapshot::default(),
         ),
-        |(message, upgraded, snapshot)| Message::UpgradeFinished(message, upgraded, snapshot),
+        |(message, requested, upgraded, snapshot)| {
+            Message::UpgradeFinished(message, requested, upgraded, snapshot)
+        },
     )
+}
+
+fn next_queued_upgrade(state: &mut State) -> Task<Message> {
+    if let Some(job) = state.upgrade_queue.pop_front() {
+        state.busy = Some(Operation::Upgrade);
+        state.update_status = "Upgrading...".to_string();
+        run_upgrade(job.keys, job.greedy)
+    } else {
+        Task::none()
+    }
+}
+
+fn start_upgrade(state: &mut State, keys: Vec<PackageKey>) -> Task<Message> {
+    if keys.is_empty() {
+        return Task::none();
+    }
+    for key in &keys {
+        state.selected_packages.remove(key);
+    }
+    let greedy = state.greedy;
+
+    if state.busy.is_some() {
+        let count = keys.len();
+        state
+            .upgrade_queue
+            .push_back(UpgradeJob { keys, greedy });
+        state.update_status = format!("Queued {count} package(s) for upgrade");
+        return Task::none();
+    }
+
+    state.busy = Some(Operation::Upgrade);
+    state.update_status = "Upgrading...".to_string();
+    run_upgrade(keys, greedy)
 }
 
 fn boot() -> (State, Task<Message>) {
@@ -110,21 +142,25 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             state.busy = None;
             state.update_status = message;
             state.outdated_cache = outdated_cache;
+            return next_queued_upgrade(state);
         }
         Message::UpgradeRequested => {
             let selections: Vec<_> = state.selected_packages.iter().cloned().collect();
             return start_upgrade(state, selections);
         }
-        Message::UpgradeFinished(message, upgraded, snapshot) => {
+        Message::UpgradeFinished(message, requested, upgraded, snapshot) => {
             state.busy = None;
             state.update_status = message;
             state.all_formulae = snapshot.formulae;
             state.all_casks = snapshot.casks;
             state.outdated_cache = snapshot.outdated;
-            for key in &upgraded {
-                state.selected_packages.remove(key);
+            for key in &requested {
+                if !upgraded.contains(key) {
+                    state.selected_packages.insert(key.clone());
+                }
             }
             state.hovered_package = None;
+            return next_queued_upgrade(state);
         }
         Message::RowUpgradeRequested(key) => return start_upgrade(state, vec![key]),
         Message::UninstallRequested => {
@@ -162,6 +198,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 state.selected_packages.remove(key);
             }
             state.hovered_package = None;
+            return next_queued_upgrade(state);
         }
     }
     Task::none()
