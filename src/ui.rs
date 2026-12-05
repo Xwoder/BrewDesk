@@ -4,7 +4,7 @@ use iced::widget::{
     button, checkbox, column, container, mouse_area, row, scrollable, text, text_input, Column,
     Space,
 };
-use iced::{color, Element, Length};
+use iced::{alignment::Vertical, color, Element, Length};
 
 pub fn view(state: &State) -> Element<'_, Message> {
     let header = container(
@@ -13,6 +13,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
             Space::new().width(Length::Fill),
             text("Local Homebrew packages").size(14),
         ]
+        .align_y(Vertical::Center)
         .padding([20, 24]),
     )
     .style(|theme: &iced::Theme| container::Style {
@@ -79,7 +80,8 @@ pub fn view(state: &State) -> Element<'_, Message> {
             })
             .on_press_maybe(if busy { None } else { Some(Message::UpdateRequested) }),
         ]
-        .spacing(12),
+        .spacing(12)
+        .align_y(Vertical::Center),
         text_input("Filter by name...", &state.search_text).on_input(Message::SearchChanged),
     ]
     .spacing(8)
@@ -106,6 +108,7 @@ pub fn view(state: &State) -> Element<'_, Message> {
     ]
     .spacing(16)
     .padding(16)
+    .align_y(Vertical::Center)
     .height(Length::Fill);
 
     let status = container(text(&state.update_status).size(12))
@@ -187,6 +190,7 @@ fn list<'a>(
                         text(version).color(color!(0x6b7280)),
                     ]
                     .spacing(12)
+                    .align_y(Vertical::Center)
                     .padding(iced::padding::vertical(6).horizontal(8).right(16)),
                 )
                 .width(Length::Fill)
