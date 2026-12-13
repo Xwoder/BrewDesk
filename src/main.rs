@@ -253,13 +253,23 @@ fn main() -> iced::Result {
         .title("BrewDesk - Homebrew Packages")
         .window_size(iced::Size::new(900.0, 620.0))
         .subscription(subscription)
-        .theme(ui::theme)
+        // Leave the native appearance unset so macOS keeps sending theme changes.
         .run()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn appearance_tracks_system_changes() {
+        use iced::theme::Mode;
+        let mut state = State::default();
+        for mode in [Mode::Dark, Mode::Light, Mode::Dark, Mode::None] {
+            let _ = update(&mut state, Message::ThemeChanged(mode));
+            assert_eq!(ui::theme(&state).extended_palette().is_dark, mode == Mode::Dark);
+        }
+    }
 
     #[test]
     fn concurrent_upgrades_are_tracked_for_spinners() {
