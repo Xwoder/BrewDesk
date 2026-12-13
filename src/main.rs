@@ -1,12 +1,9 @@
 mod brew;
 mod model;
 mod ui;
-
 use iced::Task;
-use model::{
-    Message, Operation, PackageKey, PackageKind, PackageSnapshot, State, UpgradeJob,
-};
-
+use model::*;
+use std::time::Instant;
 fn run_blocking<T, F, M>(job: F, fallback: T, map: M) -> Task<Message>
 where
     T: Send + 'static,
@@ -25,269 +22,399 @@ where
     )
 }
 
-fn run_upgrade(job_id: u64, keys: Vec<PackageKey>, greedy: bool) -> Task<Message> {
-    let requested = keys.clone();
-    let fallback_requested = requested.clone();
-    run_blocking(
-        move || {
-            let (message, upgraded) = brew::upgrade(&keys, greedy);
-            (message, requested, upgraded)
-        },
-        (
-            "upgrade thread failed".to_string(),
-            fallback_requested,
-            Vec::new(),
-        ),
-        move |(message, requested, upgraded)| {
-            Message::UpgradeFinished(job_id, message, requested, upgraded)
-        },
+fn background<T: Send + 'static>(
+    f: impl FnOnce() -> ResultOf<T> + Send + 'static,
+    map: impl FnOnce(ResultOf<T>) -> Message + Send + 'static,
+) -> Task<Message> {
+    run_blocking(f, Err("Background worker stopped".into()), map)
+}
+fn boot() -> (State, Task<Message>) {
+    let mut s = State::default();
+    let load = reload(&mut s);
+    (
+        s,
+        Task::batch([load, iced::system::theme().map(Message::SystemTheme)]),
     )
 }
-
-fn run_refresh(status: String) -> Task<Message> {
-    run_blocking(
-        brew::snapshot,
-        PackageSnapshot::default(),
-        move |snapshot| Message::RefreshFinished(status, snapshot),
-    )
+fn reload(s: &mut State) -> Task<Message> {
+    s.loading = true;
+    s.error = None;
+    s.checked = None;
+    s.latest.clear();
+    s.detail = None;
+    background(brew::installed, Message::Loaded)
 }
-
-fn spawn_upgrade(state: &mut State, keys: Vec<PackageKey>, greedy: bool) -> Task<Message> {
-    let job_id = state.next_upgrade_job_id;
-    state.next_upgrade_job_id += 1;
-    state
-        .active_upgrade_tasks
-        .insert(job_id, keys.iter().cloned().collect());
-
-    let count = state.active_upgrade_tasks.len();
-    state.update_status = if count == 1 {
-        "Upgrading...".to_string()
+fn dispatch(s: &mut State) -> Task<Message> {
+    let running = s
+        .pending()
+        .filter(|r| matches!(r.phase, Phase::Running(_)))
+        .count();
+    let limit = if s.pending().all(|r| r.job.action.upgrade()) {
+        2
     } else {
-        format!("Upgrading {count} batches...")
+        1
     };
-    run_upgrade(job_id, keys, greedy)
-}
-
-fn start_queued_upgrades(state: &mut State) -> Task<Message> {
-    let queued: Vec<UpgradeJob> = state.upgrade_queue.drain(..).collect();
-    if queued.is_empty() {
-        return Task::none();
-    }
-
-    let mut tasks = Vec::with_capacity(queued.len());
-    for job in queued {
-        tasks.push(spawn_upgrade(state, job.keys, job.greedy));
+    let mut tasks = vec![];
+    for (id, r) in s
+        .history
+        .iter_mut()
+        .enumerate()
+        .filter(|(_, r)| matches!(r.phase, Phase::Queued))
+        .take(limit - running)
+    {
+        r.phase = Phase::Running(Instant::now());
+        let job = r.job.clone();
+        tasks.push(background(
+            move || brew::execute(&job),
+            move |result| Message::Finished(id, result),
+        ));
     }
     Task::batch(tasks)
 }
-
-fn start_upgrade(state: &mut State, keys: Vec<PackageKey>) -> Task<Message> {
-    if keys.is_empty() {
+fn request(s: &mut State, mut job: Job, confirmed: bool) -> Task<Message> {
+    if s.busy() && !(s.can_upgrade() && job.action.upgrade()) {
         return Task::none();
     }
-    for key in &keys {
-        state.selected_packages.remove(key);
-    }
-    let greedy = state.greedy;
-
-    if state.busy.is_some() || state.refreshing {
-        let count = keys.len();
-        state
-            .upgrade_queue
-            .push_back(UpgradeJob { keys, greedy });
-        state.update_status = format!("Queued {count} package(s) for upgrade");
-        return Task::none();
-    }
-
-    spawn_upgrade(state, keys, greedy)
-}
-
-fn boot() -> (State, Task<Message>) {
-    let state = State {
-        all_formulae: brew::packages(PackageKind::Formula),
-        all_casks: brew::packages(PackageKind::Cask),
-        outdated_cache: brew::outdated_cache(),
-        update_status: "Ready".to_string(),
-        theme_mode: iced::theme::Mode::Light,
-        ..State::default()
-    };
-    (state, iced::system::theme().map(Message::ThemeChanged))
-}
-
-fn update(state: &mut State, message: Message) -> Task<Message> {
-    match message {
-        Message::SearchChanged(text) => state.search_text = text,
-        Message::OutdatedToggled(value) => {
-            state.outdated_only = value;
-            if !value {
-                state.greedy = false;
-            }
-        }
-        Message::GreedyToggled(value) => {
-            if state.outdated_only {
-                state.greedy = value;
-            }
-        }
-        Message::ThemeChanged(mode) => state.theme_mode = mode,
-        Message::PackageHovered(key, entered) => {
-            state.hovered_package = if entered {
-                Some(key)
-            } else if state.hovered_package.as_ref() == Some(&key) {
-                None
-            } else {
-                state.hovered_package.clone()
-            };
-        }
-        Message::PackageSelected(key, selected) => {
-            if selected {
-                state.selected_packages.insert(key);
-            } else {
-                state.selected_packages.remove(&key);
-            }
-        }
-        Message::UpdateRequested => {
-            if state.is_busy() {
+    match &job.action {
+        Action::Upgrade(_) | Action::Uninstall | Action::Install => {
+            job.keys.retain(|k| {
+                !s.locked(k)
+                    && match job.action {
+                        Action::Upgrade(_) => s.latest.contains_key(k),
+                        Action::Install => brew::valid_name(&k.1) && !s.installed.contains_key(k),
+                        _ => s.installed.contains_key(k),
+                    }
+            });
+            if job.keys.is_empty() {
                 return Task::none();
             }
-            state.busy = Some(Operation::Update);
-            state.update_status = "Updating Homebrew...".to_string();
-
-            return run_blocking(
-                || {
-                    let message = brew::update();
-                    let outdated_cache = brew::outdated_cache();
-                    (message, outdated_cache)
-                },
-                ("update thread failed".to_string(), Default::default()),
-                |(message, outdated_cache)| Message::UpdateFinished(message, outdated_cache),
-            )
+            job.keys.sort();
+            job.keys.dedup();
         }
-        Message::UpdateFinished(message, outdated_cache) => {
-            state.busy = None;
-            state.update_status = message;
-            state.outdated_cache = outdated_cache;
-            return start_queued_upgrades(state);
-        }
-        Message::UpgradeRequested => {
-            let selections: Vec<_> = state.selected_packages.iter().cloned().collect();
-            return start_upgrade(state, selections);
-        }
-        Message::UpgradeFinished(job_id, message, requested, upgraded) => {
-            state.active_upgrade_tasks.remove(&job_id);
-                    for key in &requested {
-                if !upgraded.contains(key) {
-                    state.selected_packages.insert(key.clone());
-                }
-            }
-            state.hovered_package = None;
-
-            let remaining = state.active_upgrade_tasks.len();
-            state.update_status = if remaining == 0 {
-                format!("{message} Refreshing...")
-            } else {
-                format!("{message} {remaining} upgrade batch(es) still running")
-            };
-
-            if remaining == 0 && state.busy.is_none() && !state.refreshing {
-                state.refreshing = true;
-                return run_refresh(message);
-            }
+        Action::Import(path) | Action::Export(path)
+            if !std::path::Path::new(path).is_absolute() =>
+        {
             return Task::none();
         }
-        Message::RefreshFinished(message, snapshot) => {
-            state.refreshing = false;
-            state.update_status = message;
-            state.all_formulae = snapshot.formulae;
-            state.all_casks = snapshot.casks;
-            state.outdated_cache = snapshot.outdated;
-            return start_queued_upgrades(state);
+        _ => (),
+    }
+    if !confirmed
+        && matches!(
+            job.action,
+            Action::Uninstall
+                | Action::Install
+                | Action::Cleanup
+                | Action::Import(_)
+                | Action::Export(_)
+        )
+    {
+        s.confirm = Some(job);
+        return Task::none();
+    }
+    if job.keys.is_empty() {
+        s.history.push(Record {
+            job,
+            phase: Phase::Queued,
+        })
+    } else {
+        for k in &job.keys {
+            s.selected.remove(k);
         }
-        Message::RowUpgradeRequested(key) => return start_upgrade(state, vec![key]),
-        Message::UninstallRequested => {
-            if state.is_busy() || state.selected_packages.is_empty() {
+        for kind in [Kind::Formula, Kind::Cask] {
+            let keys: Vec<_> = job.keys.iter().filter(|k| k.0 == kind).cloned().collect();
+            if !keys.is_empty() {
+                s.history.push(Record {
+                    job: Job {
+                        action: job.action.clone(),
+                        keys,
+                    },
+                    phase: Phase::Queued,
+                })
+            }
+        }
+    }
+    dispatch(s)
+}
+fn update(s: &mut State, m: Message) -> Task<Message> {
+    if s.confirm.is_some()
+        && !matches!(
+            m,
+            Message::Cancel
+                | Message::Confirm
+                | Message::SystemTheme(_)
+                | Message::Info(..)
+                | Message::Found(..)
+        )
+    {
+        return Task::none();
+    }
+    match m {
+        Message::SystemTheme(mode) => s.system_mode = mode,
+        Message::SetAppearance(choice) => s.appearance = choice,
+        Message::Navigate(page) => {
+            s.page = page;
+            s.detail = None;
+            s.query.clear();
+        }
+        Message::Filter(q) => s.query = q,
+        Message::Greedy(g) if !s.busy() => {
+            s.greedy = g;
+            return reload(s);
+        }
+        Message::SortBy(sort) => {
+            s.reverse = s.sort == sort && !s.reverse;
+            s.sort = sort;
+        }
+        Message::Select(k, on) => {
+            if on && !s.locked(&k) {
+                s.selected.insert(k);
+            } else {
+                s.selected.remove(&k);
+            }
+        }
+        Message::SelectVisible(on) => {
+            let keys: Vec<_> = s
+                .visible()
+                .into_iter()
+                .filter(|k| !s.locked(k))
+                .cloned()
+                .collect();
+            for k in keys {
+                if on {
+                    s.selected.insert(k);
+                } else {
+                    s.selected.remove(&k);
+                }
+            }
+        }
+        Message::Reload if !s.busy() => return reload(s),
+        Message::Loaded(Ok(v)) => {
+            s.installed = v;
+            s.selected.retain(|k| s.installed.contains_key(k));
+            let greedy = s.greedy;
+            return background(move || brew::outdated(greedy), Message::Checked);
+        }
+        Message::Checked(Ok(mut v)) => {
+            v.retain(|k, _| s.installed.contains_key(k));
+            s.latest = v;
+            s.checked = Some(Instant::now());
+            s.loading = false;
+        }
+        Message::Loaded(Err(e)) | Message::Checked(Err(e)) => {
+            s.loading = false;
+            s.error = Some(e)
+        }
+        Message::Request(job) => return request(s, job, false),
+        Message::Cancel => s.confirm = None,
+        Message::Confirm => {
+            if let Some(job) = s.confirm.take() {
+                return request(s, job, true);
+            }
+        }
+        Message::Finished(id, result) => {
+            let record = &mut s.history[id];
+            let Phase::Running(start) = record.phase else {
                 return Task::none();
+            };
+            let ok = result.is_ok();
+            if ok && record.job.action.upgrade() {
+                for key in &record.job.keys {
+                    s.latest.remove(key);
+                }
             }
-            state.busy = Some(Operation::Uninstall);
-            state.update_status = "Uninstalling...".to_string();
-
-            let selections: Vec<_> = state.selected_packages.iter().cloned().collect();
-
-            return run_blocking(
-                move || {
-                    let (message, removed) = brew::uninstall(&selections);
-                    let snapshot = brew::snapshot();
-                    (message, removed, snapshot)
-                },
-                (
-                    "uninstall thread failed".to_string(),
-                    Vec::new(),
-                    PackageSnapshot::default(),
+            if !ok && matches!(record.job.action, Action::Uninstall | Action::Upgrade(_)) {
+                s.selected.extend(record.job.keys.clone());
+            }
+            record.phase = Phase::Done(
+                ok,
+                format!(
+                    "{:.1}s    {}",
+                    start.elapsed().as_secs_f32(),
+                    result.unwrap_or_else(|e| e)
                 ),
-                |(message, removed, snapshot)| {
-                    Message::UninstallFinished(message, removed, snapshot)
-                },
-            )
-        }
-        Message::UninstallFinished(message, removed, snapshot) => {
-            state.busy = None;
-            state.update_status = message;
-            state.all_formulae = snapshot.formulae;
-            state.all_casks = snapshot.casks;
-            state.outdated_cache = snapshot.outdated;
-            for key in &removed {
-                state.selected_packages.remove(key);
+            );
+            if s.pending().next().is_some() {
+                return dispatch(s);
             }
-            state.hovered_package = None;
-            return start_queued_upgrades(state);
+            if !matches!(
+                s.history[id].job.action,
+                Action::Usage | Action::Preview | Action::Export(_)
+            ) {
+                return reload(s);
+            }
         }
+        Message::Clear if !s.busy() => s.history.clear(),
+        Message::Details(k) => {
+            s.detail = Some((k.clone(), "Loading…".into()));
+            let key = k.clone();
+            return background(
+                move || brew::info(&key),
+                move |v| Message::Info(k, v.unwrap_or_else(|e| e)),
+            );
+        }
+        Message::Info(key, info) => {
+            if s.detail.as_ref().is_some_and(|(k, _)| k == &key) {
+                s.detail = Some((key, info))
+            }
+        }
+        Message::Close => s.detail = None,
+        Message::Search(q) => {
+            s.search = q;
+            s.matches.clear();
+            s.discovery_status.clear();
+        }
+        Message::Find if brew::valid_name(&s.search) => {
+            let q = s.search.clone();
+            let query = q.clone();
+            s.discovery_status = "Searching…".into();
+            return background(move || brew::search(&query), move |r| Message::Found(q, r));
+        }
+        Message::Found(q, r) if q == s.search => match r {
+            Ok(keys) => {
+                s.discovery_status = format!("{} results", keys.len());
+                s.matches = keys
+            }
+            Err(e) => s.discovery_status = e,
+        },
+        Message::Path(p) => s.path = p,
+        _ => (),
     }
     Task::none()
 }
-
-fn subscription(_state: &State) -> iced::Subscription<Message> {
-    iced::system::theme_changes().map(Message::ThemeChanged)
-}
-
 fn main() -> iced::Result {
     iced::application(boot, update, ui::view)
-        .title("BrewDesk - Homebrew Packages")
-        .window_size(iced::Size::new(900.0, 620.0))
-        .subscription(subscription)
-        // Leave the native appearance unset so macOS keeps sending theme changes.
+        .title("BrewDesk")
+        .window(iced::window::Settings {
+            size: iced::Size::new(1100., 720.),
+            min_size: Some(iced::Size::new(960., 560.)),
+            ..Default::default()
+        })
+        .subscription(|_| iced::system::theme_changes().map(Message::SystemTheme))
         .run()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
+    fn key(n: &str) -> Key {
+        (Kind::Formula, n.into())
+    }
+    fn sample() -> State {
+        let mut s = State::default();
+        for name in ["a", "b", "c"] {
+            s.installed.insert(key(name), "1".into());
+            s.latest.insert(key(name), "2".into());
+        }
+        s
+    }
+    fn apply(s: &mut State, m: Message) {
+        let _ = update(s, m);
+    }
     #[test]
     fn appearance_tracks_system_changes() {
-        use iced::theme::Mode;
-        let mut state = State::default();
-        for mode in [Mode::Dark, Mode::Light, Mode::Dark, Mode::None] {
-            let _ = update(&mut state, Message::ThemeChanged(mode));
-            assert_eq!(ui::theme(&state).extended_palette().is_dark, mode == Mode::Dark);
+        let mut s = State::default();
+        for mode in [
+            iced::theme::Mode::Dark,
+            iced::theme::Mode::Light,
+            iced::theme::Mode::None,
+        ] {
+            apply(&mut s, Message::SystemTheme(mode));
+            assert_eq!(
+                ui::theme(&s).extended_palette().is_dark,
+                mode == iced::theme::Mode::Dark
+            );
         }
     }
-
     #[test]
-    fn concurrent_upgrades_are_tracked_for_spinners() {
-        let mut state = State::default();
-        let first = (PackageKind::Formula, "first".to_string());
-        let second = (PackageKind::Formula, "second".to_string());
-
-        let _ = start_upgrade(&mut state, vec![first.clone()]);
-        let _ = start_upgrade(&mut state, vec![second.clone()]);
-
-        assert_eq!(state.active_upgrade_tasks.len(), 2);
-        assert!(state
-            .active_upgrade_tasks
-            .values()
-            .any(|keys| keys.contains(&first)));
-        assert!(state
-            .active_upgrade_tasks
-            .values()
-            .any(|keys| keys.contains(&second)));
+    fn manual_appearance_overrides_system_until_auto_is_selected() {
+        use iced::theme::Mode;
+        let mut s = State::default();
+        for (choice, system, dark) in [
+            (Appearance::Light, Mode::Dark, false),
+            (Appearance::Dark, Mode::Light, true),
+        ] {
+            apply(&mut s, Message::SetAppearance(choice));
+            assert_eq!(ui::theme(&s).extended_palette().is_dark, dark);
+            apply(&mut s, Message::SystemTheme(system));
+            assert_eq!(ui::theme(&s).extended_palette().is_dark, dark);
+            apply(&mut s, Message::SetAppearance(Appearance::System));
+            assert_eq!(ui::theme(&s).extended_palette().is_dark, !dark);
+        }
+    }
+    #[test]
+    fn selection_and_confirmation_include_hidden_rows() {
+        let mut s = sample();
+        apply(&mut s, Message::SelectVisible(true));
+        apply(&mut s, Message::Filter("B".into()));
+        apply(&mut s, Message::SelectVisible(false));
+        assert_eq!(s.selected.len(), 2);
+        assert!(!s.selected.contains(&key("b")));
+        let job = Job {
+            action: Action::Uninstall,
+            keys: s.selected.iter().cloned().collect(),
+        };
+        apply(&mut s, Message::Request(job.clone()));
+        assert!(s.history.is_empty());
+        assert_eq!(s.confirm.as_ref().unwrap().keys.len(), 2);
+        apply(&mut s, Message::Cancel);
+        assert!(s.history.is_empty());
+        apply(&mut s, Message::Request(job));
+        apply(&mut s, Message::Confirm);
+        assert_eq!(s.pending().count(), 1);
+    }
+    #[test]
+    fn concurrent_upgrades_are_bounded_and_deduplicated() {
+        let mut s = sample();
+        for name in ["a", "b", "c", "a"] {
+            apply(
+                &mut s,
+                Message::Request(Job {
+                    action: Action::Upgrade(false),
+                    keys: vec![key(name)],
+                }),
+            );
+        }
+        assert_eq!(s.history.len(), 3);
+        assert!(matches!(s.history[2].phase, Phase::Queued));
+        apply(&mut s, Message::Finished(0, Ok("done".into())));
+        assert!(matches!(s.history[2].phase, Phase::Running(_)));
+        assert!(s.targets(true).is_empty());
+        apply(&mut s, Message::Finished(1, Err("failed".into())));
+        assert!(s.selected.contains(&key("b")));
+        assert!(!s.loading);
+        apply(&mut s, Message::Finished(2, Ok("done".into())));
+        assert!(s.loading);
+    }
+    #[test]
+    fn refresh_failure_keeps_packages_and_does_not_claim_current() {
+        let mut s = sample();
+        apply(&mut s, Message::Reload);
+        apply(&mut s, Message::Loaded(Err("missing brew".into())));
+        assert_eq!(s.installed.len(), 3);
+        assert!(s.checked.is_none() && s.error.is_some() && !s.busy());
+    }
+    #[test]
+    fn mixed_uninstall_is_serial() {
+        let mut s = sample();
+        s.installed.insert((Kind::Cask, "a".into()), "2".into());
+        let keys = s.installed.keys().cloned().collect();
+        apply(
+            &mut s,
+            Message::Request(Job {
+                action: Action::Uninstall,
+                keys,
+            }),
+        );
+        apply(&mut s, Message::Confirm);
+        assert!(matches!(s.history[1].phase, Phase::Queued));
+        apply(&mut s, Message::Finished(0, Ok("done".into())));
+        assert!(matches!(s.history[1].phase, Phase::Running(_)));
+    }
+    #[test]
+    fn late_details_do_not_replace_newer_selection() {
+        let mut s = sample();
+        apply(&mut s, Message::Details(key("b")));
+        apply(&mut s, Message::Info(key("a"), "old".into()));
+        assert_eq!(s.detail.unwrap().0, key("b"));
     }
 }
